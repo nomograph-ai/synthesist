@@ -1,9 +1,10 @@
 //! The shared gamma index under concurrent `synthesist` processes.
 //!
-//! - `stale_index_is_rebuilt_once_by_concurrent_readers`: N processes
-//!   hit a stale index at once; exactly one rebuilds, the rest wait for
-//!   it and reuse it, and every one of them sees the write that made
-//!   the index stale.
+//! - `stale_index_is_updated_once_by_concurrent_readers`: N processes
+//!   hit a stale index at once; exactly one brings it current (an
+//!   update: the change is one append, so nothing rebuilds), the rest
+//!   wait for it and reuse it, and every one of them sees the write
+//!   that made the index stale.
 //! - `concurrent_reads_overlap`: warm reads in N processes at once take
 //!   about as long as one process's reads, not N times as long
 //!   (measured; prints a `SUBSTRATE_RESULT` line).
@@ -41,7 +42,7 @@ fn burst(e: &Estate, n: usize, args: &[&str]) -> Vec<CmdResult> {
 }
 
 #[test]
-fn stale_index_is_rebuilt_once_by_concurrent_readers() {
+fn stale_index_is_updated_once_by_concurrent_readers() {
     let n = harness::env_usize("SUBSTRATE_N", 7);
     let e = Estate::from_env();
     let slot = e.manifest.storm[0].clone();
@@ -56,12 +57,13 @@ fn stale_index_is_rebuilt_once_by_concurrent_readers() {
         &["discovery", "add", &ts, "--finding", finding],
     );
     assert!(w.ok, "write failed: {}", w.stderr);
-    assert_eq!(w.rebuilds, 0, "the write itself rebuilt the index");
+    assert_eq!(w.rebuilds + w.updates, 0, "the write itself indexed");
 
     let t = Instant::now();
     let rs = burst(&e, n, &["discovery", "list", &ts]);
     let wall = harness::ms(t);
     let rebuilds: usize = rs.iter().map(|r| r.rebuilds).sum();
+    let updates: usize = rs.iter().map(|r| r.updates).sum();
     let reuses: usize = rs.iter().map(|r| r.reuses).sum();
     let mut v = harness::summarize(&rs);
     v["estate"] = json!(e.params.name);
@@ -78,8 +80,10 @@ fn stale_index_is_rebuilt_once_by_concurrent_readers() {
         assert!(found, "a reader was served an index without the write");
     }
     assert_eq!(
-        rebuilds, 1,
-        "{n} concurrent readers of a stale index ran {rebuilds} rebuilds ({reuses} reused one)"
+        (updates, rebuilds),
+        (1, 0),
+        "{n} concurrent readers of a stale index ran {updates} updates and {rebuilds} \
+         rebuilds ({reuses} reused one)"
     );
 }
 
@@ -107,9 +111,9 @@ fn concurrent_reads_overlap() {
 
     assert!(solo.iter().chain(&all).all(|r| r.ok), "a read failed");
     assert_eq!(
-        all.iter().map(|r| r.rebuilds).sum::<usize>(),
+        all.iter().map(|r| r.rebuilds + r.updates).sum::<usize>(),
         0,
-        "warm reads rebuilt the index"
+        "warm reads re-indexed"
     );
     let serial_ms = solo_ms * n as f64;
     let v = json!({

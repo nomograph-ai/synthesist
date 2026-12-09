@@ -1,8 +1,8 @@
 //! Read-after-write cost: how long the first read takes after one
 //! write, compared with a warm read.
 //!
-//! Every write moves the heads signal, so the next read rebuilds the
-//! whole index from the log union (under the exclusive lock). The
+//! Every write moves the heads signal; the next read indexes only the
+//! appended line (an update of the shared index, not a rebuild). The
 //! test measures, on the estate named by `SUBSTRATE_ESTATE`:
 //!
 //! - `cold_ms`: first `status` on a fresh estate (index absent)
@@ -14,7 +14,11 @@
 //! `SUBSTRATE_RESULT` line.
 //!
 //! Run: `SUBSTRATE_ESTATE=large cargo test --release
-//!       --test substrate_read_after_write -- --include-ignored --nocapture`
+//!       --test substrate_read_after_write -- --nocapture`
+//!
+//! The update's cost is mostly `fsync`s; set `TMPDIR` to a directory
+//! on the filesystem you care about (the default is often tmpfs, where
+//! an fsync is free).
 
 mod substrate;
 
@@ -72,10 +76,9 @@ fn read_after_write_is_measured() {
     assert!(first < 120_000.0, "first read after write took {first} ms");
 }
 
-/// Desired end state: a one-claim write does not make the next read
-/// pay for re-indexing the whole estate. Fails today (full rebuild).
+/// A one-claim write does not make the next read pay for re-indexing
+/// the whole estate.
 #[test]
-#[ignore = "substrate t7: index incrementally instead of rebuilding after every write"]
 fn first_read_after_write_costs_about_a_warm_read() {
     let v = measure();
     let warm = v["warm_ms"].as_f64().unwrap();
@@ -84,6 +87,6 @@ fn first_read_after_write_costs_about_a_warm_read() {
     assert!(
         first <= bound,
         "first read after a one-claim write took {first} ms; warm read {warm} ms; \
-         bound {bound} ms (the whole index was rebuilt)"
+         bound {bound} ms (was the whole index rebuilt?)"
     );
 }

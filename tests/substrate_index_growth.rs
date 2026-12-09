@@ -1,7 +1,8 @@
 //! Index size after K write+read cycles.
 //!
 //! Each cycle appends one claim (`discovery add`) and then reads
-//! (`status`), which rebuilds the index. Records the size of
+//! (`status`), which updates the index (in place on large estates, on
+//! a copy on small ones; see `gamma_shared`). Records the size of
 //! `claims/_view2.gamma` after the first build and after every cycle
 //! and prints one `SUBSTRATE_RESULT` line. `SUBSTRATE_CYCLES` sets K
 //! (default 10; the default-run measurement uses at most 4 so
@@ -63,7 +64,7 @@ fn index_size_is_measured() {
     assert!(v["final_bytes"].as_u64().unwrap() > 0, "no index file: {v}");
 }
 
-/// Desired end state: rebuilding the same data does not grow the file.
+/// Repeated updates do not grow the file beyond the data they add.
 /// Allows 25% slack over the first build plus the new claims.
 #[test]
 fn index_does_not_grow_across_rebuilds() {
@@ -72,7 +73,7 @@ fn index_does_not_grow_across_rebuilds() {
     let last = v["final_bytes"].as_u64().unwrap();
     assert!(
         last as f64 <= first as f64 * 1.25,
-        "index grew from {first} to {last} bytes over {} rebuilds",
+        "index grew from {first} to {last} bytes over {} cycles",
         v["cycles"]
     );
 }

@@ -108,6 +108,10 @@ pub struct CmdResult {
     /// Times this process waited for another's rebuild and reused it
     /// instead of rebuilding (`nomograph-index: reuse`).
     pub reuses: usize,
+    /// Incremental index updates this process ran (only the appended
+    /// lines indexed into a copy of the index: `nomograph-index:
+    /// update`).
+    pub updates: usize,
     pub ms: f64,
     pub stdout: String,
     pub stderr: String,
@@ -191,6 +195,7 @@ pub fn run_env(
         db_open: !ok && is_db_open(&stderr),
         rebuilds: trace_count(&stderr, "rebuild"),
         reuses: trace_count(&stderr, "reuse"),
+        updates: trace_count(&stderr, "update"),
         ms: elapsed,
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr,
@@ -239,6 +244,7 @@ pub fn summarize(rs: &[CmdResult]) -> Value {
         "other_failures": failed - db_open,
         "rebuilds": rs.iter().map(|r| r.rebuilds).sum::<usize>(),
         "reuses": rs.iter().map(|r| r.reuses).sum::<usize>(),
+        "updates": rs.iter().map(|r| r.updates).sum::<usize>(),
         "p50_ms": r1(pct(&lat, 50.0)),
         "p95_ms": r1(pct(&lat, 95.0)),
         "max_ms": r1(pct(&lat, 100.0)),
