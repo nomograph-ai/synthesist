@@ -75,6 +75,11 @@ for e in $estates; do
   run "read-after-write $e" --test substrate_read_after_write -- --exact read_after_write_is_measured
   run "index growth $e" --test substrate_index_growth -- --exact index_does_not_grow_across_rebuilds
   run "long-lived reader $e" --test substrate_long_reader -- --exact commands_succeed_while_a_reader_holds_the_index
+  run "long-lived reader + writer + readers $e" --test substrate_long_reader -- --exact long_reader_with_concurrent_writer_and_readers
+  for n in $ns; do
+    SUBSTRATE_N=$n run "stale-index herd $e N=$n" --test substrate_shared_index -- --exact stale_index_is_rebuilt_once_by_concurrent_readers
+    SUBSTRATE_N=$n run "parallel reads $e N=$n" --test substrate_shared_index -- --exact concurrent_reads_overlap
+  done
 done
 unset SUBSTRATE_ESTATE
 for n in $ns; do
@@ -102,9 +107,30 @@ jq -r '.results[] | select(.test=="estate") |
 echo
 echo "-- command storm (failures = database-already-open + other)"
 {
-  echo "estate N think_ms cmds failed db_open other p50_ms p95_ms max_ms wall_ms"
+  echo "estate N think_ms cmds failed db_open other rebuilds reuses p50_ms p95_ms max_ms wall_ms"
   jq -r '.results[] | select(.test=="storm") |
-    "\(.estate) \(.n) \(.think_ms) \(.commands) \(.failed) \(.db_already_open) \(.other_failures) \(.p50_ms) \(.p95_ms) \(.max_ms) \(.wall_ms)"' "$report"
+    "\(.estate) \(.n) \(.think_ms) \(.commands) \(.failed) \(.db_already_open) \(.other_failures) \(.rebuilds // "-") \(.reuses // "-") \(.p50_ms) \(.p95_ms) \(.max_ms) \(.wall_ms)"' "$report"
+} | column -t
+echo
+echo "-- storm latency by command kind (p50/p95/max ms)"
+{
+  echo "estate N think_ms kind p50_ms p95_ms max_ms"
+  jq -r '.results[] | select(.test=="storm") | . as $r | .by_kind | to_entries[] |
+    "\($r.estate) \($r.n) \($r.think_ms) \(.key|gsub(" ";"_")) \(.value.p50_ms) \(.value.p95_ms) \(.value.max_ms)"' "$report"
+} | column -t
+echo
+echo "-- stale index hit by N readers at once (rebuilds should be 1)"
+{
+  echo "estate N failed rebuilds reuses p50_ms max_ms wall_ms"
+  jq -r '.results[] | select(.test=="herd") |
+    "\(.estate) \(.n) \(.failed) \(.rebuilds) \(.reuses) \(.p50_ms) \(.max_ms) \(.wall_ms)"' "$report"
+} | column -t
+echo
+echo "-- warm reads: one process at a time vs N at once"
+{
+  echo "estate N reps solo_ms parallel_ms serialised_estimate_ms speedup p50_ms"
+  jq -r '.results[] | select(.test=="parallel_reads") |
+    "\(.estate) \(.n) \(.reps) \(.solo_ms) \(.parallel_ms) \(.serialised_estimate_ms) \(.speedup_vs_serial) \(.p50_ms)"' "$report"
 } | column -t
 echo
 echo "-- read after write (median of reps)"
@@ -124,6 +150,8 @@ echo
 echo "-- long-lived reader holding the index"
 jq -r '.results[] | select(.test=="long_reader") |
   "\(.estate): \(.failed)/\(.commands) commands failed (\(.db_already_open) database-already-open)"' "$report"
+jq -r '.results[] | select(.test=="long_reader_mixed") |
+  "\(.estate) with writer+readers: \(.failed)/\(.commands) failed, \(.rebuilds) rebuilds, holder saw \(.holder_claims) -> \(.holder_claims_after) claims, CLI after \(.claims_after)"' "$report"
 echo
 echo "-- append race (one shared log)"
 {
