@@ -399,7 +399,7 @@ mod tests {
                 p("b/log.jsonl", 0),
             ]
         );
-        let mut dirs = vec![
+        let mut dirs = [
             std::path::PathBuf::from("c/a-b"),
             std::path::PathBuf::from("c/a"),
         ];
