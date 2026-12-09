@@ -29,9 +29,15 @@ dist/
 # anchored to the repo-root estate so they never reach the committed
 # fixture estates under claim/tests/fixtures/.
 #
-# Disposable redb gamma index, rebuilt from the logs on demand:
+# Disposable redb gamma index, rebuilt from the logs on demand, shared
+# by concurrent processes: the index, its rebuild lock, and in-progress
+# (or crashed) rebuilds that are renamed over it:
+/claims/_view2.gamma
+/claims/_view2.gamma.lock
+/claims/_view2.gamma.tmp-*
+# The same, as written by binaries before the shared index (v3.0.1 and
+# earlier); safe to delete once no such binary runs here:
 /claims/_view.gamma
-# In-progress (or crashed) index rebuilds, renamed over _view.gamma:
 /claims/_view.gamma.tmp-*
 /claims/_view/
 # Local projections: overlay query telemetry and jig run results.

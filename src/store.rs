@@ -143,13 +143,22 @@ pub fn legacy_migration_error(legacy_db: &Path) -> anyhow::Error {
 
 /// File name (under `claims/`) of the gamma index cache.
 ///
-/// The gamma index is a DISPOSABLE local redb FILE (`claims/_view.gamma`)
+/// The gamma index is a DISPOSABLE local redb FILE (`claims/_view2.gamma`)
 /// rebuilt from the per-asserter log union whenever the heads signal
 /// moves; it is gitignored. This is the single source for the cache
 /// path -- every site that needs it ([`gamma_view_path`], cmd_task's
 /// overlay open, cmd_overlay, and the cli help text) references this
 /// constant rather than hardcoding the name.
-pub const GAMMA_VIEW_DIR: &str = "_view.gamma";
+///
+/// The name changed from `_view.gamma` when the index became shared
+/// between concurrent processes (read-only opens, a rebuild lock file
+/// `_view2.gamma.lock`, publication by rename). Binaries before that
+/// open `_view.gamma` exclusively and rebuild it in place; giving the
+/// new protocol its own file means old and new binaries in one checkout
+/// never open the same index file, so neither can block, confuse or
+/// rebuild under the other. `_view.gamma` left behind by an old binary
+/// is safe to delete.
+pub const GAMMA_VIEW_DIR: &str = "_view2.gamma";
 
 /// The gamma index path for a given `claims/` directory.
 pub fn gamma_view_path(claims_dir: &Path) -> PathBuf {
