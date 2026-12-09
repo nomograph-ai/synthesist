@@ -1262,7 +1262,7 @@ add     = []
         let app = build_app(&manifest);
         let keys = collect_keys(&app);
 
-        let non_baseline = ["overlay list", "overlay run", "jig run"];
+        let non_baseline = ["overlay list", "overlay run", "jig run", "graph"];
         for cmd in &non_baseline {
             assert!(
                 !keys.iter().any(|k| k == *cmd),

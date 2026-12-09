@@ -164,6 +164,10 @@ fn generate_skill_for_manifest(manifest: &crate::surface::manifest::Manifest) ->
     );
 
     // Non-baseline additions: emit only when the manifest permits them.
+    if permitted.iter().any(|k| k == "graph") {
+        out.push_str(GRAPH_SECTION);
+        out.push('\n');
+    }
     if permitted
         .iter()
         .any(|k| k == "overlay list" || k == "overlay run")
@@ -344,6 +348,21 @@ Observation commands (`stakeholder`, `disposition`, `signal`,
 Running them here prints a pointer to the replacement."#;
 
 // Non-baseline sections: included only when the manifest permits them.
+
+const GRAPH_SECTION: &str = r#"### Graph
+Read-only projection of the whole estate as one JSON document
+(`synthesist.graph/1`) for renderers and agents: tree, spec and task
+nodes plus `contains`, `depends_on` (prerequisite -> dependent),
+`superseded_by` and `blocked_by` edges. Reads the logs directly; needs
+no session and works in any phase.
+```
+synthesist graph                                   # whole estate (closed trees hidden)
+synthesist graph --tree upstream --task-status pending,in_progress
+synthesist graph --spec upstream/auth --ready      # ready tasks; neighbours kept as ghosts
+synthesist graph --search oauth --search-mode filter
+synthesist graph --include discoveries,closed-trees --detail
+```
+Rollups always cover each spec's full task set, even when filtered."#;
 
 const OVERLAY_SECTION: &str = "### Overlays
 Named analysis passes over the gamma index. Each overlay runs a
@@ -645,6 +664,21 @@ for the operator runbook.
 Observation commands (`stakeholder`, `disposition`, `signal`,
 `topic`, `stance`, `landscape`) have moved to the `lattice` tool.
 Running them here prints a pointer to the replacement.
+
+### Graph
+Read-only projection of the whole estate as one JSON document
+(`synthesist.graph/1`) for renderers and agents: tree, spec and task
+nodes plus `contains`, `depends_on` (prerequisite -> dependent),
+`superseded_by` and `blocked_by` edges. Reads the logs directly; needs
+no session and works in any phase.
+```
+synthesist graph                                   # whole estate (closed trees hidden)
+synthesist graph --tree upstream --task-status pending,in_progress
+synthesist graph --spec upstream/auth --ready      # ready tasks; neighbours kept as ghosts
+synthesist graph --search oauth --search-mode filter
+synthesist graph --include discoveries,closed-trees --detail
+```
+Rollups always cover each spec's full task set, even when filtered.
 
 ## Display Conventions
 
@@ -965,6 +999,36 @@ add     = []
             !skill.contains("### Overlays"),
             "baseline skill must not include Overlays section"
         );
+    }
+
+    #[test]
+    fn graph_section_is_in_default_skill_and_gated_by_manifest() {
+        assert!(
+            SKILL_CONTENT.contains(GRAPH_SECTION),
+            "SKILL_CONTENT must embed GRAPH_SECTION verbatim"
+        );
+        let with_graph = skill_for_toml(
+            r#"
+[manifest]
+name        = "graph-exposed"
+description = "baseline plus graph"
+
+[commands]
+include = []
+exclude = []
+add     = ["graph"]
+"#,
+        );
+        assert!(with_graph.contains("### Graph"));
+        assert!(with_graph.contains("synthesist graph"));
+        let baseline = skill_for_toml(
+            r#"
+[manifest]
+name        = "baseline"
+description = "baseline"
+"#,
+        );
+        assert!(!baseline.contains("### Graph\n"));
     }
 
     #[test]

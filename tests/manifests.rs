@@ -45,6 +45,10 @@ fn sparql_exposed_loads() {
         m.add.contains(&"overlay run".to_string()),
         "sparql-exposed must add 'overlay run'"
     );
+    assert!(
+        m.add.contains(&"graph".to_string()),
+        "sparql-exposed must add 'graph'"
+    );
 }
 
 #[test]
@@ -59,6 +63,10 @@ fn overlay_first_class_loads() {
     assert!(
         m.add.contains(&"overlay run".to_string()),
         "overlay-first-class must add 'overlay run'"
+    );
+    assert!(
+        m.add.contains(&"graph".to_string()),
+        "overlay-first-class must add 'graph'"
     );
 }
 

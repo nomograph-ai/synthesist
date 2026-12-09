@@ -20,4 +20,4 @@ include = [
     "outcome add", "outcome list",
 ]
 exclude = []
-add     = ["overlay list", "overlay run"]
+add     = ["overlay list", "overlay run", "graph"]
