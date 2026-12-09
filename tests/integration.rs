@@ -872,6 +872,63 @@ mod graph {
         assert_eq!(node(&d, "spec:p/old")["discovery_count"], 1);
     }
 
+    /// Trees alpha (spec x: pending t1) and beta (spec betaspec: done t1).
+    fn alpha_beta(dir: &Path, beta_status: &str) {
+        write_log(
+            dir,
+            "user-local-test",
+            &[
+                tree("a1", "alpha"),
+                claim(
+                    "a2",
+                    "Tree",
+                    "2026-01-01T00:00:00.000Z",
+                    json!({"name": "beta", "status": beta_status}),
+                    None,
+                ),
+                spec("b1", "alpha", "x", "active"),
+                spec("b2", "beta", "betaspec", "active"),
+                task("c1", "alpha", "x", "t1", "pending", &[]),
+                task("c2", "beta", "betaspec", "t1", "done", &[]),
+            ],
+        );
+    }
+
+    #[test]
+    fn search_filter_ands_with_other_filters() {
+        let tmp = tempfile::tempdir().unwrap();
+        alpha_beta(tmp.path(), "active");
+        let dir = tmp.path();
+        let f = ["--search", "beta", "--search-mode", "filter"];
+        let by_spec = graph_json(dir, &[&["--spec", "alpha/x"][..], &f].concat());
+        assert_eq!(by_spec["nodes"], json!([]), "{by_spec}");
+        let ready = graph_json(dir, &[&["--ready"][..], &f].concat());
+        assert!(
+            !node_ids(&ready).contains(&"spec:beta/betaspec".to_string()),
+            "{ready}"
+        );
+        assert!(!node_ids(&ready).contains(&"tree:beta".to_string()));
+        // Without the other filter the same search keeps beta.
+        let alone = graph_json(dir, &f);
+        assert!(node_ids(&alone).contains(&"spec:beta/betaspec".to_string()));
+    }
+
+    #[test]
+    fn explicit_tree_or_spec_selects_a_closed_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        alpha_beta(tmp.path(), "closed");
+        let dir = tmp.path();
+        assert!(!node_ids(&graph_json(dir, &[])).contains(&"tree:beta".to_string()));
+        let t = graph_json(dir, &["--tree", "beta"]);
+        assert_eq!(
+            node_ids(&t),
+            vec!["tree:beta", "spec:beta/betaspec", "task:beta/betaspec/t1"]
+        );
+        assert_eq!(node(&t, "tree:beta")["status"], "closed");
+        let s = graph_json(dir, &["--spec", "beta/betaspec"]);
+        assert!(node_ids(&s).contains(&"task:beta/betaspec/t1".to_string()));
+    }
+
     #[test]
     fn detail_on_and_off() {
         let tmp = tempfile::tempdir().unwrap();
