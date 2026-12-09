@@ -17,10 +17,13 @@
 //!   live-head anti-join, supersession lookups, and aggregation scans.
 //! - **`pso`**: `"{p}\x1f{s}\x1f{o}"` -> `()`. Range by `(p, s)` yields
 //!   a subject's values for a predicate (scalar property fetch).
+//! - **`docpos`**: `claim-id -> "<offset> <log>"`, where the `docs`
+//!   entry came from: with a duplicate `@id` the line the log reader
+//!   yields last wins, whatever order lines are indexed in.
 //! - **`logsig`**: relative log path -> [`heads::LogRecord`]: the
-//!   per-log signal the index was last built against (length, prefix
-//!   hash, file metadata), so a rebuild is skipped when the logs are
-//!   unchanged and an incremental indexer can tell appends apart.
+//!   per-log signal of exactly the log bytes the index holds (length,
+//!   prefix hash, file metadata), so a rebuild is skipped when the logs
+//!   are unchanged and an update indexes only appended lines.
 //! - **`meta`**: small key/value table; `signal` records the
 //!   [`heads::SIGNAL_VERSION`] that `logsig` was written with and
 //!   `format` the [`INDEX_FORMAT`] (layout + sharing protocol).
@@ -28,8 +31,12 @@
 //! ## Sharing
 //!
 //! The on-disk index is opened read-only and shared by every process
-//! in the checkout; rebuilds are serialised by a lock file and
-//! published by rename. See `gamma_shared` for the protocol.
+//! in the checkout; updates and rebuilds are serialised by a lock file.
+//! A rebuild is published by rename. When the logs were only appended
+//! to, only the new lines are indexed (`gamma_ingest`): on a copy
+//! published by rename for small indexes, in place in one redb
+//! transaction for large ones. A [`Gamma`] pins one snapshot for its
+//! queries. See `gamma_shared` for the protocol.
 //!
 //! Both POS and PSO are populated over the SCALAR and MEMBER predicates
 //! of every claim: `@type`, every string-valued module predicate
@@ -59,21 +66,25 @@ use serde_json::Value;
 
 use crate::gamma_shared;
 use crate::heads;
-use crate::log::LogReader;
+use crate::gamma_ingest;
 
 /// POS index: `"{p}\x1f{o}\x1f{s}"` -> `()`.
-const POS: TableDefinition<&str, ()> = TableDefinition::new("pos");
+pub(crate) const POS: TableDefinition<&str, ()> = TableDefinition::new("pos");
 /// PSO index: `"{p}\x1f{s}\x1f{o}"` -> `()`.
-const PSO: TableDefinition<&str, ()> = TableDefinition::new("pso");
+pub(crate) const PSO: TableDefinition<&str, ()> = TableDefinition::new("pso");
 /// docs: `claim-id` -> canonical JSON-LD doc (serialized).
-const DOCS: TableDefinition<&str, &str> = TableDefinition::new("docs");
+pub(crate) const DOCS: TableDefinition<&str, &str> = TableDefinition::new("docs");
+/// docpos: `claim-id` -> position (`"<offset> <log>"`) of the line its
+/// `docs` entry came from; decides which line of a duplicate `@id`
+/// wins (see `gamma_ingest`).
+pub(crate) const DOCPOS: TableDefinition<&str, &str> = TableDefinition::new("docpos");
 /// meta: small key/value scratch (`signal` -> signal version).
-const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
+pub(crate) const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 /// logsig: relative log path -> encoded [`heads::LogRecord`].
-const LOGS: TableDefinition<&str, &str> = TableDefinition::new("logsig");
+pub(crate) const LOGS: TableDefinition<&str, &str> = TableDefinition::new("logsig");
 
 /// Field separator inside POS/PSO composite keys (ASCII unit separator).
-const SEP: char = '\u{1f}';
+pub(crate) const SEP: char = '\u{1f}';
 
 /// meta key holding [`heads::SIGNAL_VERSION`] when `logsig` is valid.
 ///
@@ -82,22 +93,25 @@ const SEP: char = '\u{1f}';
 /// computation. This index never writes `heads`, so such a binary finds
 /// it missing and rebuilds (clearing `meta`, which drops this key, so
 /// this binary rebuilds again afterwards) instead of serving stale data.
-const META_SIGNAL_KEY: &str = "signal";
+pub(crate) const META_SIGNAL_KEY: &str = "signal";
 
 /// meta key holding [`INDEX_FORMAT`].
-const META_FORMAT_KEY: &str = "format";
+pub(crate) const META_FORMAT_KEY: &str = "format";
 
 /// Index format and sharing-protocol marker, recorded in `meta` by every
 /// build. An index without it (or with another value) is never served:
 /// it is rebuilt. Bump it whenever the table layout or the
 /// multi-process protocol (see `gamma_shared`) changes incompatibly.
-pub const INDEX_FORMAT: &str = "gamma-shared-1";
+///
+/// `gamma-shared-2`: adds the `docpos` table and records per log exactly
+/// the bytes ingested, so updates can index appended lines only.
+pub const INDEX_FORMAT: &str = "gamma-shared-2";
 
 /// The `@type` predicate key, in the compact JSON-LD form claims use.
 const TYPE_PRED: &str = "@type";
 
 /// The `prov:generatedAtTime` predicate key (compact form).
-const GENERATED_AT_PRED: &str = "prov:generatedAtTime";
+pub(crate) const GENERATED_AT_PRED: &str = "prov:generatedAtTime";
 
 /// The `prov:wasAttributedTo` predicate key (compact form).
 const ATTRIBUTED_TO_PRED: &str = "prov:wasAttributedTo";
@@ -114,17 +128,52 @@ pub struct Gamma {
 }
 
 /// The redb handle behind a [`Gamma`]: a shared read-only handle on the
-/// published on-disk index, or an owned in-memory database.
+/// published on-disk index with the read transaction taken when it was
+/// opened (or last synced), or an owned in-memory database.
+///
+/// Every query of an on-disk `Gamma` reads that one snapshot. Another
+/// process may update the published file in place (see `gamma_shared`)
+/// and the handle's next read transaction would see it; pinning the
+/// snapshot keeps the queries of one `Gamma` consistent with each other
+/// and with the check that served it, as when every update was a new
+/// file. [`Gamma::sync`] moves to a newer snapshot.
 enum Handle {
-    Shared(ReadOnlyDatabase),
+    /// Fields drop in order: the snapshot before the database.
+    Shared {
+        snap: ReadTransaction,
+        _db: ReadOnlyDatabase,
+    },
     Owned(Database),
 }
 
-impl Handle {
-    fn begin_read(&self) -> std::result::Result<ReadTransaction, TransactionError> {
+/// A read transaction of a [`Handle`]: the pinned snapshot, or a fresh
+/// transaction on the in-memory database.
+enum Snap<'a> {
+    Pinned(&'a ReadTransaction),
+    Fresh(ReadTransaction),
+}
+
+impl std::ops::Deref for Snap<'_> {
+    type Target = ReadTransaction;
+    fn deref(&self) -> &ReadTransaction {
         match self {
-            Handle::Shared(db) => db.begin_read(),
-            Handle::Owned(db) => db.begin_read(),
+            Snap::Pinned(r) => r,
+            Snap::Fresh(r) => r,
+        }
+    }
+}
+
+impl Handle {
+    /// Pin a snapshot of the shared handle `db`.
+    fn shared(db: ReadOnlyDatabase) -> Result<Self> {
+        let snap = db.begin_read().context("begin gamma read txn")?;
+        Ok(Handle::Shared { snap, _db: db })
+    }
+
+    fn begin_read(&self) -> std::result::Result<Snap<'_>, TransactionError> {
+        match self {
+            Handle::Shared { snap, .. } => Ok(Snap::Pinned(snap)),
+            Handle::Owned(db) => db.begin_read().map(Snap::Fresh),
         }
     }
 }
@@ -136,17 +185,18 @@ impl Gamma {
     /// The index is a disposable cache shared by every process working
     /// in the same `claims/` directory. On open, the per-log signal the
     /// index was built against is compared with the logs on disk
-    /// ([`heads::changes`]); a full rebuild runs only when a log was
-    /// added, removed, rewritten or appended to. Every CLI command is a
+    /// ([`heads::changes`]). Logs only appended to or added are indexed
+    /// line by line from where the index stopped (an update); a removed
+    /// or rewritten log means a full rebuild. Every CLI command is a
     /// fresh process, so this check is what keeps the cache correct
     /// across process boundaries.
     ///
     /// The returned handle is READ-ONLY and shared: any number of
-    /// processes read at once. A rebuild is serialised across processes
-    /// by `<index_path>.lock`, writes a fresh index file next to
-    /// `index_path` and renames it over `index_path`; a process that
-    /// finds the index stale while another rebuilds waits for that
-    /// rebuild and reuses it. Waits are bounded (see `gamma_shared`).
+    /// processes read at once, and every query reads the snapshot taken
+    /// here. Updates and rebuilds are serialised across processes by
+    /// `<index_path>.lock`; a process that finds the index stale while
+    /// another brings it current waits for that and reuses it. Waits are
+    /// bounded (see `gamma_shared`).
     pub fn open(index_path: &Path, claims_dir: &Path) -> Result<Self> {
         if let Some(parent) = index_path.parent() {
             std::fs::create_dir_all(parent)
@@ -154,7 +204,7 @@ impl Gamma {
         }
         let (db, _stats) = gamma_shared::open_current(index_path, claims_dir)?;
         Ok(Self {
-            db: Handle::Shared(db),
+            db: Handle::shared(db)?,
             index_path: Some(index_path.to_path_buf()),
         })
     }
@@ -184,13 +234,19 @@ impl Gamma {
 
     /// Bring the index into sync with the log union under `claims_dir`.
     ///
-    /// Runs a full rebuild only when the logs differ from the per-log
-    /// signal the index was built against, or when the index carries no
-    /// signal of the current [`heads::SIGNAL_VERSION`] or format
-    /// [`INDEX_FORMAT`] (never built, or built by another binary).
-    /// Returns the rebuild stats when this call rebuilt the index, or
-    /// `None` when the index was already current (or, on disk, another
-    /// process rebuilt it while this call waited).
+    /// Does nothing when the logs match the per-log signal the index
+    /// holds. When logs were only added or appended to, indexes just the
+    /// new lines (an update). Otherwise (a log removed or rewritten, or
+    /// no signal of the current [`heads::SIGNAL_VERSION`] or format
+    /// [`INDEX_FORMAT`]: never built, or built by another binary) runs a
+    /// full rebuild. Either way the result is the index a full rebuild
+    /// of the logs would produce.
+    ///
+    /// Returns the stats of the rebuild or update this call ran
+    /// (`claims_loaded` counts the claim lines it indexed: all of them
+    /// for a rebuild, the new ones for an update), or `None` when the
+    /// index was already current (or, on disk, another process brought
+    /// it current while this call waited).
     ///
     /// When nothing changed but some logs had to be re-read to prove it
     /// (records captured too close to a write, or metadata that moved
@@ -200,28 +256,31 @@ impl Gamma {
     pub fn sync(&mut self, claims_dir: &Path) -> Result<Option<RebuildStats>> {
         if let Some(path) = self.index_path.clone() {
             let (db, stats) = gamma_shared::open_current(&path, claims_dir)?;
-            self.db = Handle::Shared(db);
+            self.db = Handle::shared(db)?;
             return Ok(stats);
         }
-        let signal = match self.log_changes(claims_dir)? {
-            None => heads::capture(claims_dir).context("capture log signal")?,
-            Some(ch) if ch.is_empty() => {
-                if !ch.refreshed.is_empty()
-                    && let Handle::Owned(db) = &self.db
-                {
-                    // Best effort: a failed refresh only means the next
-                    // check re-reads those logs.
-                    let _ = store_records(db, &ch.current, &ch.refreshed);
+        if let Some(stored) = self.stored_signal()? {
+            let ch = heads::changes(claims_dir, &stored).context("compare logs with stored signal")?;
+            if let Handle::Owned(db) = &self.db {
+                if ch.is_empty() {
+                    if !ch.refreshed.is_empty() {
+                        // Best effort: a failed refresh only means the
+                        // next check re-reads those logs.
+                        let _ = store_records(db, &ch.current, &ch.refreshed);
+                    }
+                    return Ok(None);
                 }
-                return Ok(None);
+                // The in-memory database is private: update it in place.
+                if let Some(stats) = gamma_ingest::apply(db, claims_dir, &stored, &ch)? {
+                    return Ok(Some(stats));
+                }
             }
-            Some(ch) => ch.current,
-        };
+        }
         // In memory a rebuild is simply a fresh database.
         let db = Database::builder()
             .create_with_backend(redb::backends::InMemoryBackend::new())
             .context("create in-memory gamma index")?;
-        let stats = fill(&db, claims_dir, &signal)?;
+        let stats = gamma_ingest::fill(&db, claims_dir)?;
         self.db = Handle::Owned(db);
         Ok(Some(stats))
     }
@@ -891,21 +950,6 @@ pub(crate) fn store_records(
     Ok(())
 }
 
-/// Index a single triple into both POS and PSO.
-fn insert_triple(
-    pos: &mut redb::Table<&str, ()>,
-    pso: &mut redb::Table<&str, ()>,
-    pred: &str,
-    subject: &str,
-    object: &str,
-) -> Result<()> {
-    let pos_key = format!("{pred}{SEP}{object}{SEP}{subject}");
-    let pso_key = format!("{pred}{SEP}{subject}{SEP}{object}");
-    pos.insert(pos_key.as_str(), ()).context("insert pos")?;
-    pso.insert(pso_key.as_str(), ()).context("insert pso")?;
-    Ok(())
-}
-
 /// Extract the indexable scalar members of a JSON value.
 ///
 /// - String -> one member (the string).
@@ -913,7 +957,7 @@ fn insert_triple(
 ///   shredded (they remain in the doc, read by H8).
 /// - Bool / Number -> stringified (rare on the query surface).
 /// - Object / Null -> no members (read from the doc when needed).
-fn scalar_members(value: &Value) -> Vec<String> {
+pub(crate) fn scalar_members(value: &Value) -> Vec<String> {
     match value {
         Value::String(s) => vec![s.clone()],
         Value::Bool(b) => vec![b.to_string()],
@@ -952,87 +996,3 @@ fn doc_string_array(doc: &Value, pred: &str) -> Vec<String> {
     }
 }
 
-/// Ingest the log union under `claims_dir` into `db`, which must be a
-/// FRESH (empty) database, and record the per-log `signal` (captured
-/// before this call) in `logsig`. One write transaction.
-pub(crate) fn fill(
-    db: &Database,
-    claims_dir: &Path,
-    signal: &heads::LogSignal,
-) -> Result<RebuildStats> {
-    let reader = LogReader::new(claims_dir)?;
-
-    let mut claims_loaded = 0usize;
-    let mut parse_failures = 0usize;
-    let mut datetime_violations = 0usize;
-    let mut triples = 0u64;
-
-    let w = db.begin_write().context("begin gamma write txn")?;
-    {
-        let mut pos = w.open_table(POS).context("open pos table")?;
-        let mut pso = w.open_table(PSO).context("open pso table")?;
-        let mut docs = w.open_table(DOCS).context("open docs table")?;
-        let mut meta = w.open_table(META).context("open meta table")?;
-
-        for item in reader.iter_claims() {
-            let claim = match item {
-                Ok(c) => c,
-                Err(_) => {
-                    parse_failures += 1;
-                    continue;
-                }
-            };
-            let id = claim.id.as_str().to_string();
-            let obj = match claim.raw.as_object() {
-                Some(o) => o,
-                None => {
-                    parse_failures += 1;
-                    continue;
-                }
-            };
-
-            // Store the canonical doc verbatim.
-            let doc_json = serde_json::to_string(&claim.raw)
-                .context("re-serialize claim doc for docs table")?;
-            docs.insert(id.as_str(), doc_json.as_str())
-                .context("insert into docs table")?;
-
-            // Index scalar + member predicates into POS/PSO.
-            for (pred, value) in obj {
-                if pred == "@id" || pred == "@context" {
-                    continue;
-                }
-                if pred == GENERATED_AT_PRED
-                    && let Some(ts) = value.as_str()
-                    && !is_canonical_datetime(ts)
-                {
-                    datetime_violations += 1;
-                }
-                for obj_str in scalar_members(value) {
-                    insert_triple(&mut pos, &mut pso, pred, &id, &obj_str)?;
-                    triples += 1;
-                }
-            }
-
-            claims_loaded += 1;
-        }
-
-        let mut logs = w.open_table(LOGS).context("open logsig table")?;
-        for (key, rec) in &signal.logs {
-            logs.insert(key.as_str(), rec.encode().as_str())
-                .context("record log signal")?;
-        }
-        meta.insert(META_SIGNAL_KEY, heads::SIGNAL_VERSION)
-            .context("record signal version in meta")?;
-        meta.insert(META_FORMAT_KEY, INDEX_FORMAT)
-            .context("record index format in meta")?;
-    }
-    w.commit().context("commit gamma rebuild")?;
-
-    Ok(RebuildStats {
-        claims_loaded,
-        triples_count: triples,
-        parse_failures,
-        datetime_violations,
-    })
-}

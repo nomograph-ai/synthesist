@@ -101,6 +101,10 @@ fn change_set_reports_append_add_and_remove() {
 #[test]
 fn warm_unchanged_check_reads_no_log_bytes() {
     let f = fixture();
+    // Records are refreshed (a durable index write) only when the logs
+    // re-read add up to at least 1 MiB; below that, re-reading is
+    // cheaper than the write.
+    f.w.append(A, &claim("pad", &"x".repeat(1 << 20))).unwrap();
     drop(Gamma::open(&f.index, &f.claims).unwrap());
     // Records captured right after the writes are racy: confirmed by
     // content.
