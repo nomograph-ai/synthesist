@@ -133,6 +133,10 @@ fn cmd_spec_show(tree: &str, spec: &str) -> Result<()> {
             "decisions": props.get("decisions").cloned().unwrap_or(Value::Null),
             "status": props.get("status").cloned().unwrap_or(Value::Null),
             "outcome": props.get("outcome").cloned().unwrap_or(Value::Null),
+            "agree_snapshot": props
+                .get("agree_snapshot")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
         })),
         None => bail!(
             "spec not found: {tree}/{spec}. \
@@ -239,7 +243,8 @@ fn cmd_spec_list(tree: &str) -> Result<()> {
     json_out(&json!({"tree": tree, "specs": specs}))
 }
 
-/// Return `(prior_id, props)` for every live Spec head in `tree`.
+/// Return `(prior_id, props)` for every live Spec head in `tree`, with
+/// all stored properties.
 fn live_spec_heads(store: &SynthStore, tree: &str) -> Result<Vec<(String, Value)>> {
     let mut out: Vec<(String, Value)> = Vec::new();
     for (id, doc) in store.live_docs(&wf::type_iri("spec"))? {
@@ -251,14 +256,27 @@ fn live_spec_heads(store: &SynthStore, tree: &str) -> Result<Vec<(String, Value)
             Some(s) if !s.is_empty() => s.to_string(),
             _ => continue,
         };
+        // Carry every stored property: `spec update` writes this map
+        // back as the superseding claim, so anything left out here
+        // (the agree snapshot, topics) would be lost on the next update.
         let mut props = Map::new();
+        for (key, value) in &bare {
+            let empty = match value {
+                Value::Null => true,
+                Value::String(s) => s.is_empty(),
+                _ => false,
+            };
+            if !empty {
+                props.insert(key.clone(), value.clone());
+            }
+        }
         props.insert("tree".into(), Value::String(tree.to_string()));
         props.insert("id".into(), Value::String(spec_id));
-        for key in ["goal", "constraints", "decisions", "status", "outcome"] {
-            if let Some(v) = bare.get(key).and_then(|v| v.as_str())
-                && !v.is_empty()
-            {
-                props.insert(key.into(), Value::String(v.to_string()));
+        // A one-member set can come back as a bare string; the schema
+        // wants arrays.
+        for key in ["agree_snapshot", "topics"] {
+            if let Some(Value::String(one)) = props.get(key).cloned() {
+                props.insert(key.into(), json!([one]));
             }
         }
         out.push((short_claim_id(&id), Value::Object(props)));

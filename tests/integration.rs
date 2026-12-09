@@ -27,6 +27,43 @@ fn synth(dir: &TempDir) -> Command {
     cmd
 }
 
+/// Run a command as session `s1` and parse its JSON stdout. Panics with
+/// the command and stderr when it fails.
+fn ok_json(dir: &TempDir, args: &[&str]) -> serde_json::Value {
+    let out = synth(dir)
+        .args(["--session", "s1"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{args:?} printed non-JSON ({e})"))
+}
+
+/// A fresh estate with session `s1` in PLAN, tree `k` and spec `k/s`.
+fn estate_in_plan() -> TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    synth(&tmp).args(["init"]).assert().success();
+    synth(&tmp)
+        .args(["session", "start", "s1"])
+        .assert()
+        .success();
+    ok_json(&tmp, &["phase", "set", "plan"]);
+    ok_json(&tmp, &["tree", "add", "k", "--description", "d"]);
+    ok_json(&tmp, &["spec", "add", "k/s", "--goal", "g"]);
+    tmp
+}
+
+/// Walk session `s1` from PLAN through AGREE into EXECUTE.
+fn plan_to_execute(dir: &TempDir) {
+    ok_json(dir, &["phase", "set", "agree"]);
+    ok_json(dir, &["phase", "set", "execute"]);
+}
+
 // -----------------------------------------------------------------------------
 // Basic CLI surface
 // -----------------------------------------------------------------------------
@@ -396,4 +433,148 @@ fn test_session_close_hides_from_list() {
         .clone();
     let out = String::from_utf8(listed).unwrap();
     assert!(out.contains("\"sessions\":[]"), "after close: {out}");
+}
+
+// -----------------------------------------------------------------------------
+// Stored properties survive later writes (enforcement t3)
+// -----------------------------------------------------------------------------
+
+/// Every task write supersedes the live head with a copy of it, so a
+/// property the read path drops is gone for good. Walk two tasks through
+/// every writing command and check nothing set earlier is lost.
+#[test]
+fn test_task_properties_survive_later_writes() {
+    let tmp = estate_in_plan();
+    let criteria = serde_json::json!([
+        {"criterion": "builds", "verify_cmd": "true"},
+        {"criterion": "tests pass", "verify_cmd": "exit 0"},
+    ]);
+    for id in ["t1", "t2"] {
+        ok_json(
+            &tmp,
+            &[
+                "task",
+                "add",
+                "k/s",
+                "work",
+                "--id",
+                id,
+                "--gate",
+                "human",
+                "--files",
+                "a.rs,b.rs",
+                "--description",
+                "long form",
+            ],
+        );
+        ok_json(
+            &tmp,
+            &[
+                "task",
+                "acceptance",
+                "k/s",
+                id,
+                "--criterion",
+                "builds",
+                "--verify",
+                "true",
+            ],
+        );
+        let t = ok_json(
+            &tmp,
+            &[
+                "task",
+                "acceptance",
+                "k/s",
+                id,
+                "--criterion",
+                "tests pass",
+                "--verify",
+                "exit 0",
+            ],
+        );
+        assert_eq!(
+            t["acceptance"], criteria,
+            "second criterion replaced the first"
+        );
+    }
+    plan_to_execute(&tmp);
+
+    // t1: claim, update, reset, claim again, done.
+    let t = ok_json(&tmp, &["task", "claim", "k/s", "t1"]);
+    assert_eq!(t["owner"], "s1");
+    let t = ok_json(
+        &tmp,
+        &["task", "update", "k/s", "t1", "--summary", "reworded"],
+    );
+    assert_eq!(t["owner"], "s1", "update dropped owner");
+    assert_eq!(t["status"], "in_progress");
+    ok_json(&tmp, &["task", "reset", "k/s", "t1", "--reason", "crashed"]);
+    let t = ok_json(&tmp, &["task", "show", "k/s", "t1"]);
+    assert_eq!(t["status"], "pending");
+    assert!(t.get("owner").is_none(), "reset must clear owner: {t}");
+    assert_eq!(t["reset_reason"], "crashed");
+    ok_json(&tmp, &["task", "claim", "k/s", "t1"]);
+    ok_json(&tmp, &["task", "done", "k/s", "t1"]);
+    let t = ok_json(&tmp, &["task", "show", "k/s", "t1"]);
+    assert_eq!(t["status"], "done");
+    assert_eq!(t["summary"], "reworded");
+    assert_eq!(t["owner"], "s1");
+    assert_eq!(t["reset_reason"], "crashed");
+    assert_eq!(t["gate"], "human");
+    assert_eq!(t["description"], "long form");
+    assert_eq!(t["files"], serde_json::json!(["a.rs", "b.rs"]));
+    assert_eq!(
+        t["acceptance"], criteria,
+        "acceptance lost on the way to done"
+    );
+
+    // t2: claim, wait, block, cancel.
+    ok_json(&tmp, &["task", "claim", "k/s", "t2"]);
+    ok_json(&tmp, &["task", "wait", "k/s", "t2", "--reason", "MR !1"]);
+    let t = ok_json(&tmp, &["task", "block", "k/s", "t2"]);
+    assert_eq!(t["wait_reason"], "MR !1", "block dropped wait_reason");
+    ok_json(
+        &tmp,
+        &[
+            "--force", "task", "cancel", "k/s", "t2", "--reason", "dropped",
+        ],
+    );
+    let t = ok_json(&tmp, &["task", "show", "k/s", "t2"]);
+    assert_eq!(t["status"], "cancelled");
+    assert_eq!(t["failure_note"], "dropped");
+    assert_eq!(t["wait_reason"], "MR !1");
+    assert_eq!(t["owner"], "s1");
+    assert_eq!(t["acceptance"], criteria);
+
+    // `task list` carries the same detail as `task show`.
+    let listed = ok_json(&tmp, &["task", "list", "k/s"]);
+    assert_eq!(listed["tasks"][1], t);
+}
+
+/// `spec update` must not drop the pinned agree snapshot when it
+/// changes an unrelated field.
+#[test]
+fn test_spec_update_keeps_agree_snapshot() {
+    let tmp = estate_in_plan();
+    let pinned = serde_json::json!(["synthesist:claim/aaa", "synthesist:claim/bbb"]);
+    ok_json(
+        &tmp,
+        &[
+            "spec",
+            "update",
+            "k/s",
+            "--agree-snapshot",
+            "synthesist:claim/aaa,synthesist:claim/bbb",
+        ],
+    );
+    assert_eq!(
+        ok_json(&tmp, &["spec", "show", "k/s"])["agree_snapshot"],
+        pinned
+    );
+    ok_json(&tmp, &["spec", "update", "k/s", "--goal", "new goal"]);
+    ok_json(&tmp, &["spec", "update", "k/s", "--constraints", "none"]);
+    let spec = ok_json(&tmp, &["spec", "show", "k/s"]);
+    assert_eq!(spec["goal"], "new goal");
+    assert_eq!(spec["agree_snapshot"], pinned, "snapshot lost on update");
 }

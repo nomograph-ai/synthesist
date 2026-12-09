@@ -24,6 +24,7 @@ mod schema;
 mod skill;
 mod store;
 mod surface;
+mod task_read;
 mod validation;
 mod wire_format;
 

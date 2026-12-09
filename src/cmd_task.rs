@@ -11,7 +11,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
 use crate::cli::TaskCmd;
-use crate::store::{SynthStore, bare_props, json_out, parse_tree_spec, short_claim_id};
+use crate::store::{SynthStore, bare_props, json_out, parse_tree_spec};
+use crate::task_read::{find_task, live_tasks};
 use crate::wire_format as wf;
 
 pub fn run(cmd: &TaskCmd, session: &Option<String>) -> Result<()> {
@@ -132,81 +133,6 @@ pub fn run(cmd: &TaskCmd, session: &Option<String>) -> Result<()> {
             cmd_task_acceptance(&tree, &spec, task_id, criterion, verify, session)
         }
     }
-}
-
-/// Live Task heads for `(tree, spec)`. Returns `(prior_claim_id, props)`
-/// for each. Shared by every task command in this module.
-fn live_tasks(store: &SynthStore, tree: &str, spec: &str) -> Result<Vec<(String, Value)>> {
-    let mut out: Vec<(String, Value)> = Vec::new();
-    for (claim_id, doc) in store.live_docs(&wf::type_iri("task"))? {
-        let bare = bare_props(&doc);
-        if bare.get("tree").and_then(|v| v.as_str()) != Some(tree)
-            || bare.get("spec").and_then(|v| v.as_str()) != Some(spec)
-        {
-            continue;
-        }
-        let id = match bare.get("id").and_then(|v| v.as_str()) {
-            Some(s) if !s.is_empty() => s.to_string(),
-            _ => continue,
-        };
-        let prior_id = short_claim_id(&claim_id);
-        let str_opt = |k: &str| -> Option<String> {
-            bare.get(k)
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string())
-        };
-        let member = |k: &str| -> Vec<Value> {
-            match bare.get(k) {
-                Some(Value::Array(items)) => items
-                    .iter()
-                    .filter_map(|v| v.as_str())
-                    .filter(|s| !s.is_empty())
-                    .map(|s| Value::String(s.to_string()))
-                    .collect(),
-                Some(Value::String(s)) if !s.is_empty() => vec![Value::String(s.clone())],
-                _ => Vec::new(),
-            }
-        };
-        let mut props = serde_json::Map::new();
-        props.insert("tree".into(), json!(tree));
-        props.insert("spec".into(), json!(spec));
-        props.insert("id".into(), json!(id));
-        props.insert(
-            "status".into(),
-            json!(str_opt("status").unwrap_or_default()),
-        );
-        if let Some(sm) = str_opt("summary") {
-            props.insert("summary".into(), json!(sm));
-        }
-        if let Some(d) = str_opt("description") {
-            props.insert("description".into(), json!(d));
-        }
-        if let Some(g) = str_opt("gate") {
-            props.insert("gate".into(), json!(g));
-        }
-        props.insert("depends_on".into(), Value::Array(member("depends_on")));
-        props.insert("files".into(), Value::Array(member("files")));
-        out.push((prior_id, Value::Object(props)));
-    }
-    out.sort_by(|a, b| {
-        a.1.get("id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .cmp(b.1.get("id").and_then(|v| v.as_str()).unwrap_or(""))
-    });
-    Ok(out)
-}
-
-fn find_task(
-    store: &SynthStore,
-    tree: &str,
-    spec: &str,
-    task_id: &str,
-) -> Result<Option<(String, Value)>> {
-    Ok(live_tasks(store, tree, spec)?
-        .into_iter()
-        .find(|(_, p)| p.get("id").and_then(|v| v.as_str()) == Some(task_id)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -703,9 +629,8 @@ fn cmd_task_reset(
 /// `synthesist task acceptance <tree>/<spec> <task_id> --criterion ...
 /// --verify ...` -- append a new acceptance criterion to a task.
 ///
-/// `live_tasks` does not return acceptance, so we read the prior head's
-/// criteria via a separate SPARQL query, append the new one, and write
-/// the merged list back.
+/// The live head already carries the existing criteria (see
+/// `crate::task_read`); the new one is appended to that list.
 fn cmd_task_acceptance(
     tree: &str,
     spec: &str,
@@ -729,7 +654,11 @@ fn cmd_task_acceptance(
         )
     })?;
 
-    let mut acceptance = load_acceptance(&store, &prior_id)?;
+    let mut acceptance = props
+        .get("acceptance")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
     acceptance.push(json!({
         "criterion": criterion,
         "verify_cmd": verify,
@@ -738,58 +667,6 @@ fn cmd_task_acceptance(
 
     store.append(ClaimType::Task, props.clone(), Some(prior_id))?;
     json_out(&props)
-}
-
-/// Load the `acceptance` array from a single Task claim by hash.
-/// Returns an empty Vec when the claim has no `acceptance` predicate.
-///
-/// The graph view materialises the JSON array members as repeated
-/// `synthesist:acceptance` triples whose object is a per-item node
-/// carrying `synthesist:criterion` and `synthesist:verifyCmd`. We
-/// query the (criterion, verify_cmd) pairs directly so the caller can
-/// rebuild a props array without re-walking the raw JSON-LD doc.
-fn load_acceptance(store: &SynthStore, prior_short_id: &str) -> Result<Vec<Value>> {
-    // Read the nested `synthesist:acceptance` array straight off the
-    // claim doc. Gamma keeps nested object arrays in the doc (no
-    // triple-shredding); H8 `task_acceptance` is the typed reader, but
-    // the synthesist write path stores the inner key as `verify_cmd`
-    // (snake) rather than the `verifyCmd` H8 looks for, so we read the
-    // doc directly to preserve the exact (criterion, verify_cmd) shape.
-    let claim_iri = wf::claim_iri(prior_short_id);
-    let Some(doc) = store.doc(&claim_iri)? else {
-        return Ok(Vec::new());
-    };
-    let arr = match doc
-        .get(wf::predicate_iri("acceptance").as_str())
-        .and_then(|v| v.as_array())
-    {
-        Some(a) => a,
-        None => return Ok(Vec::new()),
-    };
-    let mut out: Vec<Value> = Vec::new();
-    for item in arr {
-        let criterion = item
-            .get("criterion")
-            .or_else(|| item.get("synthesist:criterion"))
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
-        let verify = item
-            .get("verify_cmd")
-            .or_else(|| item.get("verifyCmd"))
-            .or_else(|| item.get("synthesist:verifyCmd"))
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
-        if criterion.is_empty() && verify.is_empty() {
-            continue;
-        }
-        out.push(json!({
-            "criterion": criterion,
-            "verify_cmd": verify,
-        }));
-    }
-    Ok(out)
 }
 
 #[cfg(test)]
