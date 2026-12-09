@@ -465,15 +465,19 @@ pub enum TaskCmd {
     },
     /// Reset a task: in_progress, blocked or waiting -> pending, clearing
     /// the owner. With no task named, resets every in_progress task the
-    /// session owns (crash recovery).
+    /// calling session owns. `--owned-by` resets another session's
+    /// in_progress tasks instead (crash recovery) and needs --force.
     Reset {
-        /// Path in tree/spec format (omit for --session bulk reset).
+        /// Path in tree/spec format (omit for a bulk reset).
+        #[arg(requires = "task_id")]
         tree_spec: Option<String>,
-        /// Task ID (omit for --session bulk reset).
+        /// Task ID (omit for a bulk reset).
         task_id: Option<String>,
-        /// Reset all in_progress tasks owned by this session.
-        #[arg(long)]
-        session: Option<String>,
+        /// Bulk reset the in_progress tasks owned by this session
+        /// instead of the caller's. The reset is recorded under the
+        /// calling session; another session's tasks need --force.
+        #[arg(long, value_name = "SESSION", conflicts_with = "tree_spec")]
+        owned_by: Option<String>,
         /// Why the task is being reset.
         #[arg(long)]
         reason: Option<String>,

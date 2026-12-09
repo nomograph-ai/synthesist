@@ -127,12 +127,12 @@ pub fn run(cmd: &TaskCmd, actor: &Actor<'_>) -> Result<()> {
         TaskCmd::Reset {
             tree_spec,
             task_id,
-            session: bulk_session,
+            owned_by,
             reason,
         } => cmd_task_reset(
             tree_spec.as_deref(),
             task_id.as_deref(),
-            bulk_session.as_deref(),
+            owned_by.as_deref(),
             reason.as_deref(),
             actor,
         ),
@@ -550,86 +550,89 @@ fn cmd_task_update(
     }
 }
 
-/// `synthesist task reset <tree>/<spec> <task_id>` -- reset a single
-/// task in_progress -> pending and clear `owner`.
+/// `synthesist task reset <tree>/<spec> <task_id>` -- reset one task
+/// to pending and clear its owner.
 ///
-/// `synthesist task reset --session <id>` -- bulk variant. Reset every
-/// live Task whose `owner` matches the session id and whose status is
-/// `in_progress`.
+/// `synthesist task reset [--owned-by <session>]` -- bulk variant.
+/// Resets every live in_progress task owned by the calling session, or
+/// by `--owned-by` when given. Either way the calling session writes
+/// the claims and is the one the phase gate judged; resetting another
+/// session's tasks is an ownership takeover and so needs `--force`
+/// (see `task_rules::check_owner`).
 fn cmd_task_reset(
     tree_spec: Option<&str>,
     task_id: Option<&str>,
-    bulk_session: Option<&str>,
+    owned_by: Option<&str>,
     reason: Option<&str>,
     actor: &Actor<'_>,
 ) -> Result<()> {
     let mut store = SynthStore::discover_for(actor.session)?;
 
-    // The global `--session` and this subcommand's `--session` are one
-    // clap value, so `bulk_session` is set on every attributed call.
-    // Positional arguments therefore decide: with a task named, reset
-    // that task; with none, reset everything the session owns.
-    if let (None, None, Some(owner_id)) = (tree_spec, task_id, bulk_session) {
-        // Find live (tree, spec, id) tuples whose owner is `owner_id`
-        // and status is `in_progress`. Then reset each via the
-        // single-task path.
-        let mut targets: Vec<(String, String, String)> = Vec::new();
-        for (_, doc) in store.live_docs(&wf::type_iri("task"))? {
-            let bare = bare_props(&doc);
-            if bare.get("status").and_then(|v| v.as_str()) != Some("in_progress")
-                || bare.get("owner").and_then(|v| v.as_str()) != Some(owner_id)
-            {
-                continue;
-            }
-            let t = bare.get("tree").and_then(|v| v.as_str()).unwrap_or("");
-            let s = bare.get("spec").and_then(|v| v.as_str()).unwrap_or("");
-            let i = bare.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            if t.is_empty() || s.is_empty() || i.is_empty() {
-                continue;
-            }
-            targets.push((t.to_string(), s.to_string(), i.to_string()));
+    let targets: Vec<(String, String, String)> = match (tree_spec, task_id) {
+        (Some(tree_spec), Some(task_id)) => {
+            let (tree, spec) = parse_tree_spec(tree_spec)?;
+            vec![(tree, spec, task_id.to_string())]
         }
-        targets.sort();
-
-        let mut reset: Vec<Value> = Vec::new();
-        for (t, s, i) in targets {
-            let (prior_id, mut props) = load_for(&store, &t, &s, &i, TaskAction::Reset, actor)?;
-            apply_status(&mut props, TaskAction::Reset);
-            if let Some(map) = props.as_object_mut() {
-                map.remove("owner");
-            }
-            if let Some(r) = reason {
-                props["reset_reason"] = json!(r);
-            }
-            store.append(ClaimType::Task, props.clone(), Some(prior_id))?;
-            reset.push(props);
+        _ => {
+            let owner = owned_by
+                .or(actor.session.as_deref())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    anyhow!(
+                        "task reset needs a session: name a task (<tree/spec> <task_id>), \
+                         or pass --session <id> to reset that session's own tasks"
+                    )
+                })?;
+            let mut owned = owned_in_progress(&store, owner)?;
+            owned.sort();
+            owned
         }
-        return json_out(&json!({ "reset": reset, "session": owner_id }));
-    }
+    };
+    let bulk = task_id.is_none();
 
-    let tree_spec = tree_spec.ok_or_else(|| {
-        anyhow!(
-            "task reset requires either <tree/spec> <task_id> or --session <id>; \
-             run `synthesist task reset --help` for usage"
-        )
-    })?;
-    let task_id = task_id.ok_or_else(|| {
-        anyhow!(
-            "task reset requires <task_id> after <tree/spec>; \
-             use --session <id> for bulk reset instead"
-        )
-    })?;
-    let (tree, spec) = parse_tree_spec(tree_spec)?;
-    let (prior_id, mut props) = load_for(&store, &tree, &spec, task_id, TaskAction::Reset, actor)?;
-    apply_status(&mut props, TaskAction::Reset);
-    if let Some(map) = props.as_object_mut() {
-        map.remove("owner");
+    let mut reset: Vec<Value> = Vec::new();
+    for (tree, spec, id) in targets {
+        let previous_owner = find_task(&store, &tree, &spec, &id)?
+            .and_then(|(_, p)| p.get("owner").and_then(|v| v.as_str()).map(str::to_string));
+        let (prior_id, mut props) = load_for(&store, &tree, &spec, &id, TaskAction::Reset, actor)?;
+        apply_status(&mut props, TaskAction::Reset);
+        if let Some(map) = props.as_object_mut() {
+            map.remove("owner");
+        }
+        if let Some(r) = reason {
+            props["reset_reason"] = json!(r);
+        }
+        store.append(ClaimType::Task, props.clone(), Some(prior_id))?;
+        if bulk {
+            props["previous_owner"] = json!(previous_owner);
+        }
+        reset.push(props);
     }
-    if let Some(r) = reason {
-        props["reset_reason"] = json!(r);
+    if !bulk {
+        return json_out(&reset[0]);
     }
-    store.append(ClaimType::Task, props.clone(), Some(prior_id))?;
-    json_out(&props)
+    json_out(&json!({
+        "reset": reset,
+        "owned_by": owned_by.or(actor.session.as_deref()),
+        "reset_by": actor.session,
+    }))
+}
+
+/// Live in_progress tasks whose owner is `owner`, as (tree, spec, id).
+fn owned_in_progress(store: &SynthStore, owner: &str) -> Result<Vec<(String, String, String)>> {
+    let mut out = Vec::new();
+    for (_, doc) in store.live_docs(&wf::type_iri("task"))? {
+        let bare = bare_props(&doc);
+        let text = |key: &str| bare.get(key).and_then(|v| v.as_str()).unwrap_or("");
+        if text("status") != "in_progress" || text("owner") != owner {
+            continue;
+        }
+        if text("tree").is_empty() || text("spec").is_empty() || text("id").is_empty() {
+            continue;
+        }
+        out.push((text("tree").into(), text("spec").into(), text("id").into()));
+    }
+    Ok(out)
 }
 
 /// `synthesist task acceptance <tree>/<spec> <task_id> --criterion ...

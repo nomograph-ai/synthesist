@@ -2213,3 +2213,125 @@ fn test_second_add_of_tree_or_spec_is_refused() {
     let check = ok_json(&tmp, &["check"]);
     assert_eq!(check["warnings"], 0, "{check}");
 }
+
+// -----------------------------------------------------------------------------
+// Bulk reset is recorded under the caller (enforcement t14)
+// -----------------------------------------------------------------------------
+
+fn log_lines(dir: &TempDir, session: &str) -> usize {
+    let suffix = format!("-{session}");
+    std::fs::read_dir(dir.path().join("claims"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(&suffix))
+        .map(|e| {
+            std::fs::read_to_string(e.path().join("log.jsonl"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        })
+        .sum()
+}
+
+fn run_as(dir: &TempDir, session: &str, args: &[&str]) -> (bool, String, String) {
+    let out = synth(dir)
+        .args(["--session", session])
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// `task reset --owned-by <session>` resets another session's tasks,
+/// needs --force, and is written and phase-gated as the caller.
+#[test]
+fn test_bulk_reset_of_another_session_is_attributed_to_the_caller() {
+    let tmp = estate_with_task_in("in_progress");
+    ok_json(&tmp, &["--force", "task", "add", "k/s", "second"]);
+    ok_json(&tmp, &["--force", "task", "claim", "k/s", "t2"]);
+    assert_eq!(show(&tmp, "t1")["owner"], "s1");
+
+    synth(&tmp)
+        .args(["session", "start", "s2"])
+        .assert()
+        .success();
+    // s2 is in ORIENT: the phase gate judges the caller, not s1.
+    let (ok, _, err) = run_as(&tmp, "s2", &["task", "reset", "--owned-by", "s1"]);
+    assert!(!ok);
+    assert!(
+        err.contains("phase violation (orient): `task reset`"),
+        "{err}"
+    );
+
+    assert!(forced_as(&tmp, "s2", &["phase", "set", "agree"]).0);
+    assert!(run_as(&tmp, "s2", &["phase", "set", "execute"]).0);
+
+    // Nothing of its own to reset.
+    let (ok, out, err) = run_as(&tmp, "s2", &["task", "reset"]);
+    assert!(ok, "{err}");
+    let own: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(own["reset"], serde_json::json!([]));
+    assert_eq!(own["owned_by"], "s2");
+
+    // Another session's tasks are a takeover.
+    let (ok, _, err) = run_as(&tmp, "s2", &["task", "reset", "--owned-by", "s1"]);
+    assert!(!ok);
+    assert!(
+        err.contains("task k/s/t1 already owned by s1") && err.contains("--force"),
+        "{err}"
+    );
+    assert_eq!(show(&tmp, "t1")["status"], "in_progress");
+
+    let (s1_before, s2_before) = (log_lines(&tmp, "s1"), log_lines(&tmp, "s2"));
+    let (ok, out, err) = forced_as(
+        &tmp,
+        "s2",
+        &[
+            "task",
+            "reset",
+            "--owned-by",
+            "s1",
+            "--reason",
+            "s1 crashed",
+        ],
+    );
+    assert!(ok, "{err}");
+    let bulk: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(bulk["owned_by"], "s1");
+    assert_eq!(bulk["reset_by"], "s2");
+    let reset = bulk["reset"].as_array().unwrap();
+    assert_eq!(reset.len(), 2, "{bulk}");
+    for (task, id) in reset.iter().zip(["t1", "t2"]) {
+        assert_eq!(task["id"], id);
+        assert_eq!(task["status"], "pending");
+        assert_eq!(task["previous_owner"], "s1");
+        assert_eq!(task["reset_reason"], "s1 crashed");
+        assert!(task.get("owner").is_none(), "{task}");
+    }
+    // The claims went to s2's log; s1's is untouched.
+    assert_eq!(log_lines(&tmp, "s1"), s1_before);
+    assert_eq!(log_lines(&tmp, "s2"), s2_before + 2);
+    // previous_owner is output only.
+    assert!(show(&tmp, "t1").get("previous_owner").is_none());
+}
+
+/// A bulk reset and a named task are different commands.
+#[test]
+fn test_reset_rejects_mixed_forms() {
+    let tmp = estate_with_task_in("in_progress");
+    let err = err_text(
+        &tmp,
+        &["--force", "task", "reset", "k/s", "t1", "--owned-by", "s1"],
+    );
+    assert!(
+        err.contains("--owned-by") && err.contains("cannot be used with"),
+        "{err}"
+    );
+    let err = err_text(&tmp, &["--force", "task", "reset", "k/s"]);
+    assert!(err.contains("TASK_ID"), "{err}");
+    assert_eq!(show(&tmp, "t1")["status"], "in_progress");
+}
