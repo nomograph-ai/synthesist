@@ -4,7 +4,10 @@
 //! the gamma index, and hands off to the pure projection in
 //! [`crate::graph`]. Read-only: no session, no phase gate, no writes.
 
-use anyhow::{Result, bail};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use crate::cli::GraphArgs;
@@ -16,7 +19,49 @@ pub fn run(args: &GraphArgs) -> Result<()> {
     let (opts, format) = options_from_args(args)?;
     let claims_dir = find_claims_dir()?;
     let doc = crate::graph::project_dir(&claims_dir, &opts, filters_echo(args))?;
-    println!("{}", render::render(&doc, format)?);
+    let rendered = render::render(&doc, format)?;
+    let Some(path) = &args.output else {
+        println!("{rendered}");
+        return Ok(());
+    };
+    std::fs::write(path, format!("{rendered}\n"))
+        .with_context(|| format!("cannot write {}", path.display()))?;
+    let receipt = json!({
+        "written": path,
+        "format": args.format,
+        "bytes": rendered.len() + 1,
+        "opened": args.open,
+    });
+    if args.open {
+        open_in_default_app(path)?;
+    }
+    println!("{receipt}");
+    Ok(())
+}
+
+/// Hand `path` to the platform's opener (`xdg-open`, `open`, `start`)
+/// without waiting for it. No new dependency, nothing over the network.
+fn open_in_default_app(path: &Path) -> Result<()> {
+    let (program, lead): (&str, &[&str]) = if cfg!(target_os = "macos") {
+        ("open", &[])
+    } else if cfg!(target_os = "windows") {
+        ("cmd", &["/C", "start", ""])
+    } else {
+        ("xdg-open", &[])
+    };
+    Command::new(program)
+        .args(lead)
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| {
+            format!(
+                "wrote {} but could not run `{program}` to open it; open the file yourself",
+                path.display()
+            )
+        })?;
     Ok(())
 }
 
