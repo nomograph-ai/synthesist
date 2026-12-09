@@ -84,7 +84,8 @@ fn options_from_args(args: &GraphArgs) -> Result<(Options, Format)> {
         search_mode,
         include_discoveries: args.include.iter().any(|i| i == "discoveries"),
         include_closed_trees: args.include.iter().any(|i| i == "closed-trees"),
-        detail: args.detail,
+        // The html page's detail panel and search need the text fields.
+        detail: args.detail || format == Format::Html,
         no_ghosts: args.no_ghosts,
     };
     Ok((opts, format))
