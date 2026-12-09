@@ -84,3 +84,9 @@ tempfile = "=3.27.0"
 assert_cmd = "=2.2.2"
 predicates = "=3.1.4"
 oxttl = "=0.2.5"
+
+# flock(2) in tests/substrate_shared_index.rs, to hold the gamma index
+# rebuild lock from the test process. Already in Cargo.lock (the claim
+# crate's append lock uses it).
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
