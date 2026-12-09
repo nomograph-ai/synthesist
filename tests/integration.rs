@@ -2169,3 +2169,47 @@ fn test_task_update_refuses_bad_dependencies() {
     let check = ok_json(&tmp, &["check"]);
     assert_eq!(check["warnings"], 0, "{check}");
 }
+
+// -----------------------------------------------------------------------------
+// A name is added once (enforcement t13)
+// -----------------------------------------------------------------------------
+
+/// `tree add` and `spec add` refuse a name that already exists instead
+/// of appending a second live head.
+#[test]
+fn test_second_add_of_tree_or_spec_is_refused() {
+    let tmp = estate_in_plan();
+
+    let err = err_text(&tmp, &["tree", "add", "k", "--description", "again"]);
+    assert!(
+        err.contains("tree k already exists; `tree add` is accepted only for a new name."),
+        "{err}"
+    );
+    let err = err_text(&tmp, &["spec", "add", "k/s", "--goal", "again"]);
+    assert!(
+        err.contains("spec k/s already exists; `spec add` is accepted only for a new id."),
+        "{err}"
+    );
+    assert!(err.contains("synthesist spec update k/s"), "{err}");
+    // --force overrides the phase gate, not this.
+    let err = err_text(&tmp, &["--force", "spec", "add", "k/s", "--goal", "again"]);
+    assert!(err.contains("spec k/s already exists"), "{err}");
+
+    // The same spec id under another tree is a different spec.
+    ok_json(&tmp, &["tree", "add", "other", "--description", "d"]);
+    ok_json(&tmp, &["spec", "add", "other/s", "--goal", "g"]);
+
+    // A closed tree keeps its name.
+    ok_json(&tmp, &["tree", "close", "other"]);
+    let err = err_text(&tmp, &["tree", "add", "other", "--description", "d"]);
+    assert!(
+        err.contains("tree other already exists and is closed")
+            && err.contains("cannot be re-added"),
+        "{err}"
+    );
+
+    let trees = ok_json(&tmp, &["tree", "list", "--include-closed"]);
+    assert_eq!(trees["trees"].as_array().unwrap().len(), 2, "{trees}");
+    let check = ok_json(&tmp, &["check"]);
+    assert_eq!(check["warnings"], 0, "{check}");
+}

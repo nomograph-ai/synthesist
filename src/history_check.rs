@@ -29,6 +29,7 @@ pub fn check_history(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> 
     done_with_unmet_dependencies(store, issues)?;
     dependency_cycles(store, issues)?;
     orphans(store, issues)?;
+    duplicate_heads(store, issues)?;
     Ok(())
 }
 
@@ -254,6 +255,38 @@ fn orphans(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> {
     Ok(())
 }
 
+/// Flag tree names and spec paths with more than one live head. The
+/// `add` commands refuse a second one, but two writers adding the same
+/// name in separate logs cannot be stopped at write time.
+fn duplicate_heads(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> {
+    for (type_name, noun) in [("tree", "tree"), ("spec", "spec")] {
+        let mut heads: BTreeMap<String, usize> = BTreeMap::new();
+        for (_, doc) in store.live_docs(&wf::type_iri(type_name))? {
+            let props = bare_props(&doc);
+            let text = |key: &str| props.get(key).and_then(|v| v.as_str()).unwrap_or("");
+            let path = if type_name == "tree" {
+                text("name").to_string()
+            } else {
+                format!("{}/{}", text("tree"), text("id"))
+            };
+            *heads.entry(path).or_default() += 1;
+        }
+        for (path, count) in heads.into_iter().filter(|(_, n)| *n > 1) {
+            issues.push(json!({
+                "level": "warn",
+                "kind": "duplicate_head",
+                "claim_type": type_name,
+                "claim_count": count,
+                "message": format!(
+                    "{noun} {path} has {count} live heads; it was added more than once. \
+                     Reads show one of them; see `synthesist conflicts`"
+                ),
+            }));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,6 +415,42 @@ mod tests {
         assert_eq!(
             issues[0]["message"],
             "task k/s/t2 is done but depends on: t1 is pending"
+        );
+    }
+
+    #[test]
+    fn flags_duplicate_tree_and_spec_heads() {
+        let (_dir, mut store) = store();
+        parents(&mut store);
+        store
+            .append(
+                ClaimType::Tree,
+                json!({"name": "k", "description": "again"}),
+                None,
+            )
+            .unwrap();
+        store
+            .append(
+                ClaimType::Spec,
+                json!({"tree": "k", "id": "s", "goal": "again", "status": "active",
+                       "topics": ["s"]}),
+                None,
+            )
+            .unwrap();
+        let mut issues = Vec::new();
+        check_history(&store, &mut issues).unwrap();
+        assert_eq!(kinds(&issues), ["duplicate_head"; 2], "{issues:?}");
+        assert!(
+            issues[0]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("tree k has 2 live heads")
+        );
+        assert!(
+            issues[1]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("spec k/s has 2 live heads")
         );
     }
 

@@ -1,4 +1,7 @@
-//! Parent existence checks for the `add` commands.
+//! Existence checks for the `add` commands.
+//!
+//! Two questions are answered here: does the parent of a new claim
+//! exist, and does the thing being added exist already.
 //!
 //! A claim names its parents by string (`tree`, `spec`), so nothing in
 //! the substrate stops a write under a tree or spec that was never
@@ -53,4 +56,45 @@ pub fn require_spec(store: &SynthStore, tree: &str, spec: &str) -> Result<()> {
          `synthesist spec add {tree}/{spec} --goal <text>`, \
          or list existing specs with `synthesist spec list {tree}`."
     );
+}
+
+/// Fail if any live Tree claim is named `tree`, open or closed.
+/// `tree add` would otherwise append a second live head for the name.
+pub fn require_new_tree(store: &SynthStore, tree: &str) -> Result<()> {
+    for (_, doc) in store.live_docs(&wf::type_iri("tree"))? {
+        let props = bare_props(&doc);
+        if props.get("name").and_then(|v| v.as_str()) != Some(tree) {
+            continue;
+        }
+        if props.get("status").and_then(|v| v.as_str()) == Some("closed") {
+            bail!(
+                "tree {tree} already exists and is closed; `tree add` is accepted only for \
+                 a new name, and a closed tree cannot be re-added. Choose another name, \
+                 or inspect it with `synthesist tree list --include-closed`."
+            );
+        }
+        bail!(
+            "tree {tree} already exists; `tree add` is accepted only for a new name. \
+             Inspect it with `synthesist tree show {tree}`."
+        );
+    }
+    Ok(())
+}
+
+/// Fail if `tree` already has a live Spec claim with id `spec`.
+/// `spec add` would otherwise append a second live head for it.
+pub fn require_new_spec(store: &SynthStore, tree: &str, spec: &str) -> Result<()> {
+    for (_, doc) in store.live_docs(&wf::type_iri("spec"))? {
+        let props = bare_props(&doc);
+        if props.get("tree").and_then(|v| v.as_str()) == Some(tree)
+            && props.get("id").and_then(|v| v.as_str()) == Some(spec)
+        {
+            bail!(
+                "spec {tree}/{spec} already exists; `spec add` is accepted only for a new id. \
+                 Change it with `synthesist spec update {tree}/{spec}`, \
+                 or inspect it with `synthesist spec show {tree}/{spec}`."
+            );
+        }
+    }
+    Ok(())
 }

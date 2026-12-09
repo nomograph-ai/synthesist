@@ -419,6 +419,34 @@ fn tree_list_include_closed_surfaces_closed_tree() {
     );
 }
 
+/// Give `dir` a second live tree named `name`. `tree add` refuses a
+/// name that already exists, so a collision can only arrive the way it
+/// does in practice: another writer added the same name in their own
+/// log, and the logs met afterwards.
+fn other_writer_adds_tree(dir: &TempDir, name: &str, description: &str) {
+    let other = fresh_estate();
+    synth(&other)
+        .args(["session", "start", "s2"])
+        .assert()
+        .success();
+    synth(&other)
+        .args(["--session", "s2", "--force", "tree", "add", name])
+        .args(["--description", description])
+        .assert()
+        .success();
+    for entry in std::fs::read_dir(other.path().join("claims")).unwrap() {
+        let entry = entry.unwrap();
+        let log = entry.path().join("log.jsonl");
+        if !log.is_file() {
+            continue;
+        }
+        let target = dir.path().join("claims").join(entry.file_name());
+        assert!(!target.exists(), "writer directory collides: {target:?}");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::copy(&log, target.join("log.jsonl")).unwrap();
+    }
+}
+
 #[test]
 fn tree_close_rejects_ambiguous_name_without_start_id() {
     // Two trees share `keaton` (the keaton-estate bug). Without
@@ -436,18 +464,7 @@ fn tree_close_rejects_ambiguous_name_without_start_id() {
         ])
         .assert()
         .success();
-    synth(&tmp)
-        .args([
-            "--session",
-            "s1",
-            "tree",
-            "add",
-            "keaton",
-            "--description",
-            "second",
-        ])
-        .assert()
-        .success();
+    other_writer_adds_tree(&tmp, "keaton", "second");
 
     synth(&tmp)
         .args(["--session", "s1", "tree", "close", "keaton"])
@@ -472,18 +489,7 @@ fn tree_close_start_id_disambiguates_collision() {
         ])
         .assert()
         .success();
-    synth(&tmp)
-        .args([
-            "--session",
-            "s1",
-            "tree",
-            "add",
-            "keaton",
-            "--description",
-            "second",
-        ])
-        .assert()
-        .success();
+    other_writer_adds_tree(&tmp, "keaton", "second");
 
     let listed = parse(
         synth(&tmp)

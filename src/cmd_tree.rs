@@ -32,6 +32,7 @@ fn cmd_tree_add(
     session: &Option<String>,
 ) -> Result<()> {
     let mut store = SynthStore::discover_for(session)?;
+    crate::parents::require_new_tree(&store, name)?;
     let props = json!({ "name": name, "description": description });
     store.append(ClaimType::Tree, props, None)?;
     json_out(&json!({
