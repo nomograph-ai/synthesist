@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>synthesist graph</title>
+<style>/*@CSS@*/</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <h1>synthesist graph</h1>
+    <span id="meta" class="mut"></span>
+  </div>
+  <div id="genfilters" class="row mut" hidden></div>
+  <div class="row">
+    <label class="search"><span class="sr">Search</span><input id="q" type="search" placeholder="Search summaries, ids, descriptions  ( / )" autocomplete="off" spellcheck="false"></label>
+    <span id="qcount" class="mut" aria-live="polite"></span>
+    <label class="chk"><input id="hide" type="checkbox"> hide non-matches</label>
+    <label class="chk" id="disc-wrap" hidden><input id="disc" type="checkbox"> search findings <span id="disccount" class="cnt"></span></label>
+    <div class="grp" role="group" aria-label="View">
+      <span class="mut">view</span>
+      <button type="button" class="view" data-view="overview" aria-pressed="false">Overview</button>
+      <button type="button" class="view" data-view="dag" aria-pressed="false">Layered DAG</button>
+    </div>
+  </div>
+  <div class="row">
+    <div class="grp" role="group" aria-label="Task status filter" id="tf"></div>
+  </div>
+  <div class="row">
+    <div class="grp" role="group" aria-label="Spec status filter" id="sf"></div>
+    <button type="button" id="openwork" class="act">Open work only</button>
+    <button type="button" id="showall" class="act">Show everything</button>
+  </div>
+</header>
+<div id="errors" class="banner err" role="alert" hidden></div>
+<div id="warn" class="banner warn" hidden></div>
+<details id="legend" open><summary>Legend</summary><div id="legend-body"></div></details>
+<div id="notice" aria-live="polite"></div>
+<main>
+  <div id="stage" tabindex="-1"></div>
+  <aside id="panel" aria-label="Details" hidden></aside>
+</main>
+<noscript>@NOSCRIPT@</noscript>
+<script id="graph-data" type="application/json">@DATA@</script>
+<script>/*@JS@*/</script>
+</body>
+</html>
