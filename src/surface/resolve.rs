@@ -38,7 +38,7 @@
 //! ```
 //!
 //! It lives inside the estate's `claims/` tree alongside the other
-//! underscore-prefixed runtime artifacts (`_view.gamma`, `_jig/`), so it
+//! underscore-prefixed runtime artifacts (`_view2.gamma`, `_jig/`), so it
 //! travels with the estate and is naturally scoped to it. The file is
 //! created on first `surface use`; its absence means "no sticky setting".
 
