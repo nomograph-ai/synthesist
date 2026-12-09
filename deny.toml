@@ -4,6 +4,14 @@
 [advisories]
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
+ignore = [
+    # chrono is flagged unmaintained (informational, all versions, no
+    # fixed release). It is not a vulnerability: any future chrono
+    # vulnerability advisory carries its own ID and still fails this
+    # scan. Accepted 2026-12-08 so dependency updates can land; remove
+    # this entry when chrono is replaced (jiff or time).
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; informational only, no fixed version; migration to jiff/time pending" },
+]
 
 [licenses]
 allow = [
