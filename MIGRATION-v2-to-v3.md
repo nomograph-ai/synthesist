@@ -74,10 +74,10 @@ git commit -m "wip: clean up before v3 migration"
 
 ## Install v3
 
-Install synthesist 3.0.0:
+Install synthesist 3.0.1:
 
 ```sh
-cargo install --git https://gitlab.com/nomograph/synthesist --tag v3.0.0
+cargo install --git https://gitlab.com/nomograph/synthesist --tag v3.0.1
 ```
 
 macOS ARM64, Linux amd64, and Linux ARM64 are supported.
@@ -86,7 +86,7 @@ After installation, confirm the version:
 
 ```sh
 synthesist --version
-# synthesist 3.0.0
+# synthesist 3.0.1
 ```
 
 ## Dry run
