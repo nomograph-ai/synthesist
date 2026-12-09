@@ -778,7 +778,7 @@ mod tests {
     fn appends_are_indexed_by_an_update_past_open_readers() {
         let tmp = TempDir::new().unwrap();
         let claims = tmp.path();
-        let index = claims.join("_view2.gamma");
+        let index = claims.join("_index.gamma");
         let w = LogWriter::new(claims).unwrap();
         w.append(A, &claim("a")).unwrap();
         w.append("user:local:other", &claim("x")).unwrap();

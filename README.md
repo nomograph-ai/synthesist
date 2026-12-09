@@ -167,7 +167,7 @@ they no longer run in the checkout.
 
 ### Upgrading
 
-- The index is now `claims/_view2.gamma`. The old `claims/_view.gamma`
+- The index is now `claims/_index.gamma`. The old `claims/_view.gamma`
   is no longer used and can be deleted.
 - Run the same synthesist version in every agent that shares one
   checkout. Older binaries append to logs without taking the per-log
