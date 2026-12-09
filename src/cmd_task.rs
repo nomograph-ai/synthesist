@@ -420,7 +420,7 @@ fn cmd_task_ready(tree: &str, spec: &str) -> Result<()> {
 
     // Annotate each ready task with plan_at_risk: true when its parent
     // spec is flagged by the plan-at-risk overlay.
-    if let Some(at_risk_set) = build_at_risk_set() {
+    if let Some(at_risk_set) = build_at_risk_set(&store, tree) {
         for task in &mut ready {
             let task_spec = task.get("spec").and_then(|v| v.as_str()).unwrap_or("");
             if at_risk_set.contains(task_spec) {
@@ -432,12 +432,21 @@ fn cmd_task_ready(tree: &str, spec: &str) -> Result<()> {
     json_out(&json!({ "ready": ready }))
 }
 
-fn build_at_risk_set() -> Option<std::collections::HashSet<String>> {
-    // The plan-at-risk overlay opens its OWN gamma index on this hot
-    // path (`task ready`), bypassing the command's SynthStore. H10.
-    let gamma = open_gamma_best_effort()?;
+/// Spec ids in `tree` that the plan-at-risk overlay flags. Runs the
+/// overlay on the command's own index handle: the index takes an
+/// exclusive lock, so a second handle could not be opened here.
+/// Best-effort: `task ready` still answers if the overlay fails.
+fn build_at_risk_set(store: &SynthStore, tree: &str) -> Option<std::collections::HashSet<String>> {
     let overlay = crate::overlay::find("plan-at-risk")?;
-    let hits = overlay.run(&gamma).ok()?;
+    let mut hits = store.run_overlay(overlay.as_ref()).ok()?;
+    hits.retain(|hit| {
+        let hit_tree = hit
+            .detail
+            .get("tree")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        hit_tree.is_empty() || hit_tree == tree
+    });
     Some(at_risk_set_from_hits(&hits))
 }
 
@@ -457,25 +466,6 @@ fn at_risk_set_from_hits(
         }
     }
     at_risk
-}
-
-fn open_gamma_best_effort() -> Option<nomograph_claim::gamma::Gamma> {
-    let start = std::env::current_dir().ok()?;
-    let claims_dir = {
-        let mut cur = start.as_path();
-        loop {
-            let candidate = cur.join("claims");
-            if candidate.is_dir() {
-                break Some(candidate);
-            }
-            match cur.parent() {
-                Some(p) => cur = p,
-                None => break None,
-            }
-        }
-    }?;
-    let view_dir = crate::store::gamma_view_path(&claims_dir);
-    nomograph_claim::gamma::Gamma::open(&view_dir, &claims_dir).ok()
 }
 
 /// `synthesist task update <tree>/<spec> <task_id> [--summary] [--description]

@@ -1615,3 +1615,253 @@ fn test_report_accepts_closing_discovery_and_spec_update() {
     ok_json(&tmp, &["spec", "update", "k/s", "--status", "done"]);
     assert_eq!(ok_json(&tmp, &["spec", "show", "k/s"])["status"], "done");
 }
+
+// -----------------------------------------------------------------------------
+// plan-at-risk fires only when the agreed plan changed (enforcement t9)
+// -----------------------------------------------------------------------------
+
+/// Pin every live Task claim of the estate as `k/s`'s agree snapshot.
+/// Claim IRIs come from `export`, the only command that exposes them.
+fn pin_live_tasks(dir: &TempDir) {
+    let export = ok_json(dir, &["export"]);
+    let claims = export["claims_raw"].as_array().unwrap();
+    let superseded: Vec<&str> = claims
+        .iter()
+        .filter_map(|c| c["synthesist:supersedes"].as_str())
+        .collect();
+    let live: Vec<&str> = claims
+        .iter()
+        .filter(|c| c["@type"] == "synthesist:Task")
+        .filter_map(|c| c["@id"].as_str())
+        .filter(|id| !superseded.contains(id))
+        .collect();
+    assert!(!live.is_empty());
+    ok_json(
+        dir,
+        &["spec", "update", "k/s", "--agree-snapshot", &live.join(",")],
+    );
+}
+
+fn risk_hits(dir: &TempDir) -> Vec<serde_json::Value> {
+    let out = synth(dir)
+        .args(["overlay", "run", "plan-at-risk"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    v["hits"].as_array().unwrap().clone()
+}
+
+/// A fresh estate with a three-task plan (t2 depends on t1, t1 has an
+/// acceptance criterion, t3 is human-gated), pinned, agreed, and in
+/// EXECUTE.
+fn estate_with_agreed_plan() -> TempDir {
+    let tmp = estate_in_plan();
+    ok_json(&tmp, &["task", "add", "k/s", "first", "--files", "a.rs"]);
+    ok_json(
+        &tmp,
+        &["task", "add", "k/s", "second", "--depends-on", "t1"],
+    );
+    ok_json(&tmp, &["task", "add", "k/s", "third", "--gate", "human"]);
+    ok_json(
+        &tmp,
+        &[
+            "task",
+            "acceptance",
+            "k/s",
+            "t1",
+            "--criterion",
+            "c",
+            "--verify",
+            "true",
+        ],
+    );
+    pin_live_tasks(&tmp);
+    plan_to_execute(&tmp);
+    assert!(risk_hits(&tmp).is_empty());
+    tmp
+}
+
+/// Working the plan to completion, with detours through blocked,
+/// waiting and reset, never flags it.
+#[test]
+fn test_plan_at_risk_is_quiet_through_a_full_run() {
+    let tmp = estate_with_agreed_plan();
+    let steps: [&[&str]; 13] = [
+        &["task", "claim", "k/s", "t1"],
+        &["task", "block", "k/s", "t1"],
+        &["task", "reset", "k/s", "t1", "--reason", "unblocked"],
+        &["task", "claim", "k/s", "t1"],
+        &["task", "wait", "k/s", "t1", "--reason", "MR"],
+        &["task", "reset", "k/s", "t1"],
+        &["task", "claim", "k/s", "t1"],
+        &["task", "done", "k/s", "t1"],
+        &["task", "claim", "k/s", "t2"],
+        &["task", "done", "k/s", "t2", "--skip-verify"],
+        &["task", "claim", "k/s", "t3", "--approved-by", "josh"],
+        &["task", "done", "k/s", "t3"],
+        &["spec", "update", "k/s", "--goal", "same plan, new wording"],
+    ];
+    for step in steps {
+        ok_json(&tmp, step);
+        let hits = risk_hits(&tmp);
+        assert!(hits.is_empty(), "after {step:?}: {hits:?}");
+    }
+    ok_json(&tmp, &["phase", "set", "reflect"]);
+    ok_json(&tmp, &["discovery", "add", "k/s", "--finding", "done"]);
+    assert!(risk_hits(&tmp).is_empty());
+}
+
+/// Each kind of change to a pinned task gives exactly one hit, which
+/// names the task and what changed, and stays one hit as work and
+/// further edits continue.
+#[test]
+fn test_plan_at_risk_one_hit_per_changed_task() {
+    let cases: [(&[&str], &str, &str); 6] = [
+        (
+            &["task", "update", "k/s", "t2", "--summary", "other"],
+            "changed",
+            "summary",
+        ),
+        (
+            &["task", "update", "k/s", "t2", "--description", "more"],
+            "changed",
+            "description",
+        ),
+        (
+            &["task", "update", "k/s", "t2", "--depends-on", ""],
+            "changed",
+            "depends_on",
+        ),
+        (
+            &["task", "update", "k/s", "t2", "--files", "x.rs"],
+            "changed",
+            "files",
+        ),
+        (
+            &[
+                "task",
+                "acceptance",
+                "k/s",
+                "t2",
+                "--criterion",
+                "n",
+                "--verify",
+                "true",
+            ],
+            "changed",
+            "acceptance",
+        ),
+        (
+            &["task", "cancel", "k/s", "t2", "--reason", "no"],
+            "cancelled",
+            "",
+        ),
+    ];
+    for (change, reason, field) in cases {
+        let tmp = estate_with_agreed_plan();
+        ok_json(&tmp, &["task", "claim", "k/s", "t1"]);
+        // The plan edit itself is refused in EXECUTE; --force stands in
+        // for the REPLAN detour.
+        let mut forced = vec!["--force"];
+        forced.extend_from_slice(change);
+        ok_json(&tmp, &forced);
+
+        let hits = risk_hits(&tmp);
+        assert_eq!(hits.len(), 1, "{change:?}: {hits:?}");
+        let detail = &hits[0]["detail"];
+        assert_eq!(detail["reason"], reason, "{change:?}");
+        assert_eq!(detail["task_id"], "t2");
+        assert_eq!(detail["spec_id"], "s");
+        if !field.is_empty() {
+            assert_eq!(detail["changed_fields"], serde_json::json!([field]));
+        }
+
+        // More progress, and a second edit of the same task, do not add
+        // hits.
+        ok_json(&tmp, &["task", "done", "k/s", "t1"]);
+        if reason == "changed" {
+            ok_json(
+                &tmp,
+                &["--force", "task", "update", "k/s", "t2", "--files", "y.rs"],
+            );
+        }
+        assert_eq!(risk_hits(&tmp).len(), 1, "{change:?}");
+    }
+}
+
+/// A task added after agreement is one hit, and `task ready` marks the
+/// spec's ready tasks as at risk.
+#[test]
+fn test_plan_at_risk_flags_task_added_after_agreement() {
+    let tmp = estate_with_agreed_plan();
+    let ready = ok_json(&tmp, &["task", "ready", "k/s"]);
+    assert!(ready["ready"][0].get("plan_at_risk").is_none(), "{ready}");
+
+    ok_json(&tmp, &["--force", "task", "add", "k/s", "scope creep"]);
+    let hits = risk_hits(&tmp);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0]["detail"]["reason"], "added");
+    assert_eq!(hits[0]["detail"]["task_id"], "t4");
+
+    // Claiming the added task keeps it at one hit.
+    ok_json(&tmp, &["task", "claim", "k/s", "t4"]);
+    assert_eq!(risk_hits(&tmp).len(), 1);
+    let ready = ok_json(&tmp, &["task", "ready", "k/s"]);
+    assert_eq!(ready["ready"][0]["plan_at_risk"], true, "{ready}");
+
+    // Cancelling it again restores the agreed plan.
+    ok_json(&tmp, &["--force", "task", "cancel", "k/s", "t4"]);
+    assert!(risk_hits(&tmp).is_empty());
+}
+
+/// Earlier, superseded versions of the spec that carry the snapshot do
+/// not repeat the hit, and updating the spec does not hide a change.
+#[test]
+fn test_plan_at_risk_reports_once_across_spec_versions() {
+    let tmp = estate_with_agreed_plan();
+    ok_json(&tmp, &["spec", "update", "k/s", "--goal", "g2"]);
+    ok_json(
+        &tmp,
+        &[
+            "--force",
+            "task",
+            "update",
+            "k/s",
+            "t2",
+            "--summary",
+            "other",
+        ],
+    );
+    ok_json(&tmp, &["spec", "update", "k/s", "--goal", "g3"]);
+    ok_json(&tmp, &["spec", "update", "k/s", "--constraints", "c"]);
+    let hits = risk_hits(&tmp);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0]["detail"]["task_id"], "t2");
+}
+
+/// After a replan, pinning the new plan makes it the baseline.
+#[test]
+fn test_plan_at_risk_clears_when_the_new_plan_is_pinned() {
+    let tmp = estate_with_agreed_plan();
+    ok_json(&tmp, &["task", "claim", "k/s", "t1"]);
+    ok_json(&tmp, &["phase", "set", "reflect"]);
+    ok_json(&tmp, &["phase", "set", "replan"]);
+    ok_json(
+        &tmp,
+        &["task", "update", "k/s", "t2", "--summary", "replanned"],
+    );
+    ok_json(&tmp, &["task", "add", "k/s", "new work"]);
+    assert_eq!(risk_hits(&tmp).len(), 2);
+
+    pin_live_tasks(&tmp);
+    ok_json(&tmp, &["phase", "set", "agree"]);
+    ok_json(&tmp, &["phase", "set", "execute"]);
+    assert!(risk_hits(&tmp).is_empty());
+    ok_json(&tmp, &["task", "done", "k/s", "t1"]);
+    assert!(risk_hits(&tmp).is_empty());
+}

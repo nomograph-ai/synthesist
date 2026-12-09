@@ -422,6 +422,14 @@ impl SynthStore {
         f(g.as_ref().expect("ensure_gamma"))
     }
 
+    /// Run an overlay against this store's already-open gamma index.
+    pub fn run_overlay(
+        &self,
+        overlay: &dyn crate::overlay::Overlay,
+    ) -> Result<Vec<crate::overlay::OverlayResult>> {
+        self.with_gamma(|g| overlay.run(g))
+    }
+
     /// Live head ids of `type_value` (e.g. `synthesist:Task`), sorted.
     /// The dominant live-head anti-join (gamma H2).
     pub fn live_heads(&self, type_value: &str) -> Result<Vec<String>> {
@@ -525,17 +533,6 @@ impl SynthStore {
     /// H9: diamond conflicts (prior superseded by >1 live superseder).
     pub fn diamond_conflicts(&self) -> Result<Vec<nomograph_claim::gamma::DiamondConflict>> {
         self.with_gamma(|g| g.diamond_conflicts(crate::wire_format::SUPERSEDES_PRED))
-    }
-
-    /// H10: plan-at-risk hits over the Spec agreeSnapshot edges.
-    pub fn plan_at_risk(&self) -> Result<Vec<nomograph_claim::gamma::PlanAtRiskHit>> {
-        self.with_gamma(|g| {
-            g.plan_at_risk(
-                &crate::wire_format::type_iri("spec"),
-                &crate::wire_format::predicate_iri("agree_snapshot"),
-                crate::wire_format::SUPERSEDES_PRED,
-            )
-        })
     }
 
     /// H1: total claim count in the index.
