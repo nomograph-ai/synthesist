@@ -30,6 +30,9 @@ pub struct EstateInfo {
     /// Total parsed claims across the log union (every type, live or not).
     pub claims: usize,
     pub unparsed_lines: usize,
+    /// Logs that could not be opened or read to the end (permissions,
+    /// I/O errors, a directory named `log.jsonl`).
+    pub unreadable_logs: usize,
     pub ignored_empty_deps: usize,
     /// Live tree/spec/task/discovery/outcome/campaign heads skipped for
     /// lacking a key field.

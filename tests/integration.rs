@@ -930,6 +930,64 @@ mod graph {
     }
 
     #[test]
+    fn supersession_across_logs_in_either_read_order() {
+        // `a-new` sorts (and is read) before `b-old`, so the superseding
+        // claim is seen before the claim it supersedes.
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        write_log(
+            dir,
+            "b-old",
+            &[tree("a1", "p"), task("c1", "p", "s", "t1", "pending", &[])],
+        );
+        let mut newer = task("c2", "p", "s", "t1", "done", &[]);
+        newer["synthesist:supersedes"] = json!("synthesist:claim/c1");
+        newer["prov:generatedAtTime"] = json!("2026-01-03T00:00:00.000Z");
+        write_log(dir, "a-new", &[newer]);
+        let doc = graph_json(dir, &[]);
+        let t1 = node(&doc, "task:p/s/t1");
+        assert_eq!(t1["status"], "done");
+        assert_eq!(t1["claim_iri"], "synthesist:claim/c2");
+        assert!(t1.get("conflict").is_none(), "{t1}");
+        assert_eq!(doc["counts"]["anomalies"]["conflict_nodes"], 0);
+    }
+
+    #[test]
+    fn repeated_claim_id_is_not_a_conflict() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let t1 = task("c1", "p", "s", "t1", "pending", &[]);
+        // Repeated within one log and copied into a second log.
+        write_log(dir, "user-a", &[tree("a1", "p"), t1.clone(), t1.clone()]);
+        write_log(dir, "user-b", &[t1]);
+        let doc = graph_json(dir, &[]);
+        let n = node(&doc, "task:p/s/t1");
+        assert!(n.get("conflict").is_none(), "{n}");
+        assert!(n.get("claim_iris").is_none(), "{n}");
+        assert_eq!(doc["counts"]["anomalies"]["conflict_nodes"], 0);
+        assert_eq!(doc["estate"]["claims"], 4, "every parsed line is counted");
+    }
+
+    #[test]
+    fn directory_named_log_jsonl_terminates_and_is_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::create_dir_all(dir.join("claims/a-broken/log.jsonl")).unwrap();
+        write_log(dir, "b-fine", &[tree("a1", "p")]);
+        let out = assert_cmd::Command::from_std(graph_cmd(dir, &[]))
+            .timeout(std::time::Duration::from_secs(30))
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let doc: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(doc["estate"]["unreadable_logs"], 1);
+        assert_eq!(doc["estate"]["asserters"], 1);
+        assert!(node_ids(&doc).contains(&"tree:p".to_string()));
+    }
+
+    #[test]
     fn detail_on_and_off() {
         let tmp = tempfile::tempdir().unwrap();
         standard(tmp.path());
