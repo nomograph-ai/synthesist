@@ -570,11 +570,32 @@ mod graph {
             .env("SYNTHESIST_OFFLINE", "1")
             .env_remove("SYNTHESIST_DIR")
             .env_remove("SYNTHESIST_SESSION")
+            .env_remove("SYNTHESIST_MANIFEST")
             .arg("graph")
             .assert()
             .failure()
             .stderr(predicate::str::contains("no synthesist estate found"));
         assert!(!tmp.path().join("claims").exists(), "graph must not init");
+        assert_eq!(
+            std::fs::read_dir(tmp.path()).unwrap().count(),
+            0,
+            "graph creates nothing at all in an empty directory"
+        );
+    }
+
+    /// Scope guard: only `graph` uses the non-creating estate lookup
+    /// before dispatch. Other commands keep the lookup that initialises
+    /// `claims/` when none exists, which `overlay run` relies on in a
+    /// fresh directory.
+    #[test]
+    fn non_graph_commands_keep_the_creating_pre_dispatch_lookup() {
+        let tmp = tempfile::tempdir().unwrap();
+        synth(&tmp)
+            .env_remove("SYNTHESIST_MANIFEST")
+            .args(["overlay", "run", "plan-at-risk"])
+            .assert()
+            .success();
+        assert!(tmp.path().join("claims").is_dir());
     }
 
     #[test]

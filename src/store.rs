@@ -190,8 +190,8 @@ fn explicit_claims_dir(dir: &Path) -> Result<PathBuf> {
 /// Same resolution order as [`SynthStore::discover`]: `SYNTHESIST_DIR`
 /// (which `--data-dir` sets), then a walk up from the cwd. Where
 /// `discover` falls back to initialising `claims/`, this fails with a
-/// prescriptive error, so read-only callers (`graph`, the surface
-/// lookup in `main`) never mutate the filesystem.
+/// prescriptive error, so `graph` (and the surface lookup in `main`
+/// when the command is `graph`) never mutates the filesystem.
 pub fn find_claims_dir() -> Result<PathBuf> {
     if let Ok(raw) = std::env::var("SYNTHESIST_DIR")
         && !raw.is_empty()

@@ -97,11 +97,18 @@ fn run(cli: cli::Cli) -> anyhow::Result<()> {
         // which simply skips the sticky layer). `active_manifest` returns
         // `None` when no surface is configured -- in that case we filter
         // nothing.
-        // `find_claims_dir` never creates `claims/` (unlike
-        // `SynthStore::discover`, which initialises one when none is
-        // found), so read-only commands such as `graph` leave the
-        // filesystem untouched even on this lookup.
-        let claims_dir = store::find_claims_dir().ok();
+        //
+        // `graph` must never create anything, so it alone uses the
+        // non-creating `find_claims_dir`. Every other command keeps
+        // `SynthStore::discover`, which initialises `claims/` when none
+        // is found (some commands rely on that side effect).
+        let claims_dir = if matches!(cli.command, cli::Command::Graph(_)) {
+            store::find_claims_dir().ok()
+        } else {
+            store::SynthStore::discover()
+                .ok()
+                .map(|s| s.root().to_path_buf())
+        };
         if let Some((reference, manifest)) =
             surface::resolve::active_manifest(cli.manifest.as_deref(), claims_dir.as_deref())?
             && !cli::key_permitted(key, &manifest)
