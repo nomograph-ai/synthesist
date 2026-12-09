@@ -38,7 +38,12 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "PATH")]
     pub data_dir: Option<PathBuf>,
 
-    /// Skip phase enforcement and phase transition validation.
+    /// Override the phase gates: per-phase write permissions and phase
+    /// transition validation (except that EXECUTE is entered only from
+    /// AGREE or REFLECT). Also takes over a task owned by another
+    /// session. Does not override task status transitions, claim
+    /// dependencies, the human gate, acceptance checks, or the
+    /// requirement that a tree or spec exists.
     #[arg(long, global = true)]
     pub force: bool,
 

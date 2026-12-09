@@ -1,5 +1,122 @@
 # Changelog
 
+## [Unreleased]
+
+The CLI now enforces the task lifecycle, claim preconditions, acceptance
+criteria and phase rules that its skill file has always described. 3.0.0
+accepted most of these writes silently, so **agents and scripts that
+relied on the lax behaviour will see new errors.** Each rule below lists
+its escape hatch. The on-disk claim format is unchanged, and the rules
+apply to new writes only: estates written by 3.0.0 stay readable, and
+`synthesist check` reports their leftovers as warnings.
+
+### Newly enforced
+
+- **Task status transitions.** Every writing task command now checks the
+  status it acts on. `done` and `cancelled` are final.
+
+  | Command | Accepted from | Result |
+  |---|---|---|
+  | `task claim` | pending | in_progress |
+  | `task done` | in_progress | done |
+  | `task reset` | in_progress, blocked, waiting | pending (owner cleared) |
+  | `task block` | pending, in_progress, waiting | blocked |
+  | `task wait` | pending, in_progress, blocked | waiting |
+  | `task cancel` | pending, in_progress, blocked, waiting | cancelled |
+  | `task update`, `task acceptance` | pending, in_progress, blocked, waiting | unchanged |
+
+  Previously `done`, `block`, `wait` and `cancel` were accepted from any
+  status. Escape hatch: none; `--force` does not override the table. To
+  leave `blocked` or `waiting`, use `task reset`. To redo finished work,
+  add a new task.
+- **Dependencies on claim.** `task claim` is refused while any dependency
+  is not done, and names each one with its status. A cancelled or
+  nonexistent dependency counts as unmet. Escape hatch: none; finish the
+  dependencies or change them with `task update --depends-on` (in PLAN or
+  REPLAN).
+- **Human gate on claim.** Claiming a task with `gate=human` requires
+  `--approved-by <name>`, which is stored on the task as
+  `gate_approved_by`. Escape hatch: none; `--force` does not override it.
+- **Task ownership.** `done`, `block`, `wait`, `cancel`, `update`,
+  `acceptance` and `reset` on a task owned by another session are refused.
+  Escape hatch: `--force` takes the task over and makes the caller its
+  owner. Tasks with no recorded owner are not restricted.
+- **Acceptance criteria.** `task done` runs every criterion's verify
+  command and refuses to complete the task if any fails. Commands run with
+  `sh -c` in the directory the CLI was invoked from, with stdin closed and
+  a per-command timeout (600 seconds by default). All criteria run, and
+  the error lists every failure with its exit status and the tail of its
+  output. 3.0.0 never ran them. Escape hatches: `--verify-timeout
+  <seconds>` raises the limit; `--skip-verify` completes the task without
+  running anything and records `verify_skipped: true` on it. `--force`
+  does not skip verification.
+- **AGREE cannot be skipped.** A session that has never set a phase is in
+  ORIENT, so its first transition must be `orient -> plan`; previously it
+  could jump straight to any phase. Escape hatch: `--force` still
+  overrides transition validation, except into EXECUTE, which is entered
+  only from AGREE or REFLECT.
+- **Per-phase writes.** `task done` is accepted only in EXECUTE (was also
+  REFLECT and REPLAN). `task update` and `task acceptance` are accepted
+  only in PLAN and REPLAN (were also EXECUTE and REFLECT), because they
+  change the agreed plan. Escape hatch: `--force`.
+- **Parents must exist.** `spec add`, `task add`, `discovery add`,
+  `outcome add` and `campaign add` are refused when the tree does not
+  exist or is closed, or the spec does not exist. `campaign add --backlog`
+  needs only an open tree. Escape hatch: none; create the parent first.
+  An estate whose claims sit under a tree with no Tree claim must run
+  `tree add` once before its next add.
+
+### Fixed
+
+- Task properties were lost on every later write. `acceptance`, `owner`,
+  `wait_reason`, `failure_note` and `reset_reason` were dropped by the
+  next command that touched the task, which is why acceptance criteria
+  never ran. `spec update` likewise dropped `agree_snapshot`. All stored
+  properties are now carried through. Specs pinned under 3.0.0 have
+  likely lost their snapshot and need `spec update --agree-snapshot`
+  again.
+- `task reset <tree/spec> <id>` was unreachable and returned
+  `{"reset":[]}`; it now resets that task. A bare `task reset` still
+  resets every in-progress task the session owns.
+- `plan-at-risk` flagged every plan as soon as work started, once per
+  earlier spec version. It now compares the plan fields (summary,
+  description, depends_on, files, gate, acceptance) of each pinned task
+  with its live successor and reports one hit per task that changed, was
+  cancelled, or was added after agreement. Hit `detail` gains `reason`,
+  `task_id`, `changed_fields` and `tree`.
+- `task ready` never set `plan_at_risk` on its results; it does now.
+- `task list --active` and `--human` were parsed and ignored. `--active`
+  hides cancelled tasks; `--human` prints a text table.
+- REPORT refused every write, including the closing `discovery add` the
+  skill file's worked example ends with. REPORT now accepts `discovery
+  add` and `spec update`.
+- `outcome add` was refused in ORIENT, AGREE and REPORT despite being
+  documented as phase-exempt; it is now accepted in every phase.
+
+### Added
+
+- `task claim --approved-by <name>` and `task done --verify-timeout
+  <seconds>`.
+- `task show` and `task list` print `owner`, `acceptance`, `wait_reason`,
+  `failure_note`, `reset_reason`, `gate_approved_by` and
+  `verify_skipped`; `spec show` prints `agree_snapshot`.
+- `task done` prints a `verification` array with the result of each
+  criterion.
+- `synthesist check` warnings for history the current rules would refuse:
+  `illegal_transition`, `done_with_unmet_dependencies`, `orphan_tree` and
+  `orphan_spec`. They do not fail the check.
+
+### Changed
+
+- Error text. Lifecycle errors now name the task path, its current
+  state, and what would be accepted, for example ``task k/s/t1 is done;
+  `task cancel` is accepted only from: pending, in_progress, blocked,
+  waiting.`` Phase violations read ``phase violation (plan): `task claim`
+  is not accepted in PLAN; it is accepted in: execute.`` Scripts that
+  matched the old strings (`status is ...; cannot claim (must be
+  pending)`, `no writes allowed in REPORT phase`, `acceptance check
+  failed: ...`) must be updated.
+
 ## [3.0.1] - 2026-12-09
 
 Security and dependency maintenance. No CLI changes and no change to
