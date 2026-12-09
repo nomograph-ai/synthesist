@@ -9,28 +9,31 @@
 //!   grow across rebuilds.
 //! - A process that opens the index path sees either the previous
 //!   complete index or the new complete index, never a half-built one.
-//! - Several processes may rebuild at once: each writes its own temp
-//!   file and the last rename wins, with a complete index. A process
-//!   that already has the old file open keeps reading the old inode.
+//! - Rebuilds are serialised by the rebuild lock (`gamma_shared`), but
+//!   publication does not depend on it: if several processes did
+//!   rebuild at once, each writes its own temp file and the last rename
+//!   wins, with a complete index. A process that already has the old
+//!   file open keeps reading the old inode.
 //! - A builder that crashes leaves its temp file behind. Each rebuild
 //!   first sweeps temp files older than [`STALE_TEMP_AGE`] that no live
 //!   process holds open (probed through redb's own file lock), so a
 //!   temp file another process is still building into is never removed.
 //!
-//! The builder keeps its handle on the temp file's database: after the
-//! rename that handle IS the published index (same inode), so the
-//! building process never has to reopen the path.
+//! The builder closes its writable handle and opens the temp file
+//! READ-ONLY before the rename: after the rename that handle IS the
+//! published index (same inode), so the building process never has to
+//! reopen the path, and the published file is never held for writing,
+//! so other processes' shared read-only opens never wait on a builder.
 
 use std::fs;
 use std::io::ErrorKind;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-use redb::{BackendError, Database, DatabaseError, StorageBackend};
+use redb::{BackendError, Database, DatabaseError, ReadOnlyDatabase, StorageBackend};
 
 /// Separator between the index file name and the unique temp suffix.
 const TEMP_INFIX: &str = ".tmp-";
@@ -96,20 +99,18 @@ impl Drop for TempGuard {
     }
 }
 
-/// A redb file backend whose `sync_data` is skipped while a build is in
-/// progress.
+/// A redb file backend that skips `sync_data`.
 ///
-/// redb fsyncs on database creation and on every durable commit, which
-/// protects a file that is live while it is written. A temp build file
-/// is not live: if the machine crashes mid-build the file is garbage and
-/// is swept later. So the build skips those fsyncs and makes the file
-/// durable with ONE `sync_data` right before the rename; after
-/// publication `deferring` is cleared and later commits through the
-/// same handle fsync normally.
+/// redb fsyncs on database creation, on every durable commit and on
+/// close, which protects a file that is live while it is written. A temp
+/// build file is not live: if the machine crashes mid-build the file is
+/// garbage and is swept later. So the build skips those fsyncs and makes
+/// the file durable with ONE `sync_data`, after the build's writable
+/// handle is closed and before the rename. Nothing writes through this
+/// backend after that.
 #[derive(Debug)]
 struct BuildBackend {
     inner: redb::backends::FileBackend,
-    deferring: Arc<AtomicBool>,
 }
 
 impl StorageBackend for BuildBackend {
@@ -123,11 +124,7 @@ impl StorageBackend for BuildBackend {
         self.inner.set_len(len)
     }
     fn sync_data(&self) -> std::result::Result<(), BackendError> {
-        if self.deferring.load(Ordering::Acquire) {
-            Ok(())
-        } else {
-            self.inner.sync_data()
-        }
+        Ok(())
     }
     fn write(&self, offset: u64, data: &[u8]) -> std::result::Result<(), BackendError> {
         self.inner.write(offset, data)
@@ -182,13 +179,17 @@ impl StorageBackend for BuildBackend {
 /// Build a fresh index with `fill` into a temp file next to
 /// `index_path`, then atomically rename it over `index_path`.
 ///
-/// Returns the open database (now the published index) and `fill`'s
-/// result. On any error before the rename the temp file is removed and
-/// the existing index is untouched.
+/// Returns a READ-ONLY handle on the published file and `fill`'s
+/// result. The writable build handle is closed before publication and
+/// the read-only handle is opened on the temp file before the rename,
+/// so the published file is never held for writing (other processes'
+/// read-only opens never wait on it) and the handle returned is exactly
+/// the index this call built. On any error before the rename the temp
+/// file is removed and the existing index is untouched.
 pub(crate) fn build_and_publish<T>(
     index_path: &Path,
     fill: impl FnOnce(&Database) -> Result<T>,
-) -> Result<(Database, T)> {
+) -> Result<(ReadOnlyDatabase, T)> {
     sweep_stale_temps(index_path);
     let tmp = reserve_temp(index_path)?;
     let mut guard = TempGuard(Some(tmp.clone()));
@@ -200,21 +201,25 @@ pub(crate) fn build_and_publish<T>(
     let syncer = file
         .try_clone()
         .with_context(|| format!("clone handle of {}", tmp.display()))?;
-    let deferring = Arc::new(AtomicBool::new(true));
     let backend = BuildBackend {
         inner: redb::backends::FileBackend::new(file),
-        deferring: Arc::clone(&deferring),
     };
     let db = Database::builder()
         .create_with_backend(backend)
         .with_context(|| format!("create temp gamma index {}", tmp.display()))?;
     let out = fill(&db)?;
+    // Close the writable handle: redb records a clean shutdown (a
+    // read-only open refuses a file that was not closed cleanly) and
+    // releases its exclusive lock.
+    drop(db);
     // One fsync for the whole build, before the file becomes visible.
     syncer
         .sync_data()
         .with_context(|| format!("sync temp gamma index {}", tmp.display()))?;
-    deferring.store(false, Ordering::Release);
     drop(syncer);
+    let ro = redb::Builder::new()
+        .open_read_only(&tmp)
+        .with_context(|| format!("reopen temp gamma index {} read-only", tmp.display()))?;
     match fs::rename(&tmp, index_path) {
         Ok(()) => {}
         // Our temp file was removed under us. The open database is still
@@ -222,7 +227,7 @@ pub(crate) fn build_and_publish<T>(
         // published, so the next process rebuilds.
         Err(e) if e.kind() == ErrorKind::NotFound => {
             guard.disarm();
-            return Ok((db, out));
+            return Ok((ro, out));
         }
         Err(e) => {
             return Err(e).with_context(|| {
@@ -238,7 +243,7 @@ pub(crate) fn build_and_publish<T>(
     // The directory is deliberately not fsynced: the index is a cache,
     // and a rename lost in a crash leaves the previous complete index,
     // which the next open finds stale and rebuilds.
-    Ok((db, out))
+    Ok((ro, out))
 }
 
 /// Remove temp files of `index_path` left behind by crashed builds.
