@@ -75,6 +75,10 @@ blake3 = "1"
 # migrations: tarball backup of the v2 store before migration.
 flate2 = "1"
 tar = "0.4"
+# graph --format html: SHA-256 of the inline script and style for the
+# page's hash-based Content-Security-Policy. Already in the lock file
+# (transitively); no default features.
+sha2 = { version = "0.11", default-features = false }
 
 [features]
 default = []

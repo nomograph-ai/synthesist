@@ -591,6 +591,7 @@ dependencies = [
  "predicates",
  "serde",
  "serde_json",
+ "sha2",
  "spargebra",
  "tar",
  "tempfile",

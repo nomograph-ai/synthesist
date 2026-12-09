@@ -1757,6 +1757,15 @@ mod graph {
         }
         assert_eq!(html.matches("<script").count(), 2);
         assert_eq!(html.matches("</script").count(), 2);
+        let csp = html
+            .split("Content-Security-Policy\" content=\"")
+            .nth(1)
+            .unwrap();
+        let csp = &csp[..csp.find('"').unwrap()];
+        assert!(
+            csp.contains("script-src 'sha256-") && !csp.contains("unsafe-inline"),
+            "{csp}"
+        );
         // The document still carries the raw values (they are data).
         let v: Value = serde_json::from_str(data).unwrap();
         assert!(
