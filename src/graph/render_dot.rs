@@ -53,7 +53,9 @@ fn status_attrs(
         "blocked" => ("octagon", "filled,bold", "#f9dcd8", "#c0392b", "2"),
         "waiting" => ("hexagon", "filled", "#f8eed2", "#b8860b", "1.5"),
         "cancelled" => ("box", "filled,diagonals", "#eeeeee", "#999999", "1"),
-        _ => ("box", "filled", "#ffffff", "#555555", "1"),
+        // Not a task status: drawn visibly as unknown (the label says
+        // `? <raw status>`); the raw value never reaches an attribute.
+        _ => ("box", "filled,dashed,bold", "#fff4d6", "#c0392b", "2"),
     }
 }
 
@@ -376,5 +378,29 @@ mod tests {
         assert!(gated.contains("peripheries=2") && gated.contains("HUMAN GATE"));
         assert!(line("task:tr/s/t4").contains("diagonals"));
         assert!(line("task:tr/s/nope").contains("dashed"), "ghost dashed");
+    }
+
+    #[test]
+    fn unknown_status_is_drawn_as_unknown_and_only_quoted() {
+        let mut doc = fixtures::doc();
+        let hostile = "x\", shape=none, URL=\"javascript:alert(1)";
+        for n in &mut doc.nodes {
+            if let Node::Task(t) = n
+                && t.id == "task:tr/s/t2"
+            {
+                t.status = hostile.to_string();
+            }
+        }
+        let dot = render(&doc);
+        assert_well_formed(&dot);
+        let line = dot
+            .lines()
+            .find(|l| l.trim_start().starts_with(&quote("task:tr/s/t2")))
+            .unwrap();
+        assert!(!dot.contains("URL=\"javascript"), "{line}");
+        assert!(
+            line.contains("filled,dashed,bold") && line.contains("? t2"),
+            "{line}"
+        );
     }
 }

@@ -1293,7 +1293,8 @@ mod graph {
         assert_eq!(old["status"], "draft");
         assert_eq!(
             old["outcome"],
-            json!({"status": "superseded_by", "note": "absorbed", "linked_spec": "p/s"})
+            json!({"status": "superseded_by", "note": "absorbed", "linked_spec": "p/s",
+                   "linked_spec_id": "spec:p/s"})
         );
         assert_eq!(
             node(&doc, "spec:p/s")["campaign"],
