@@ -8,7 +8,7 @@
 //!
 //! Fixtures live in the claim crate at
 //! `claim/tests/fixtures/v2_estates/`. They are FIXED-shape (deterministic
-//! timestamps), not `Utc::now()`-synthetic. Because migration mutates the
+//! timestamps), not `now_utc()`-synthetic. Because migration mutates the
 //! estate and writes a backup tarball, every test copies the fixture into a
 //! fresh `TempDir` first.
 
@@ -175,7 +175,7 @@ fn detect_false_once_schema_written() {
     // detect() returns false so a COMPLETED estate is not re-run.
     let temp = temp_estate("compacted");
     let claims = temp.path().join("claims");
-    schema::write(&claims, "3.0.0", chrono::Utc::now()).unwrap();
+    schema::write(&claims, "3.0.0", time::OffsetDateTime::now_utc()).unwrap();
     let v2 = V2ToV3;
     assert!(
         !v2.detect(temp.path()).unwrap(),
@@ -480,15 +480,15 @@ fn import_legacy_asserters_export_is_lossless() {
 /// strict-grammar value, and nothing dropped.
 #[test]
 fn migrate_run_normalizes_legacy_asserters_on_disk() {
-    use chrono::Utc;
     use nomograph_claim::claim::{Claim, ClaimType};
     use nomograph_claim::store::Store as V2Store;
     use serde_json::json;
+    use time::OffsetDateTime;
 
     let dir = TempDir::new().unwrap();
     let claims = dir.path().join("claims");
     let mut store = V2Store::init(&claims).unwrap();
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
 
     let mk = |id_seed: &str, asserter: &str| {
         let props = json!({"tree": "t", "id": id_seed, "status": "pending", "summary": "s"});

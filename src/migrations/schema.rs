@@ -14,8 +14,8 @@
 use std::path::Path;
 
 use anyhow::Context as _;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 use super::MigrationError;
 
@@ -43,11 +43,11 @@ pub fn read(claims_dir: &Path) -> Result<Option<SchemaRecord>, MigrationError> {
 }
 
 /// Write `claims/_schema.json` with the given version and current UTC timestamp.
-pub fn write(claims_dir: &Path, version: &str, at: DateTime<Utc>) -> Result<(), MigrationError> {
+pub fn write(claims_dir: &Path, version: &str, at: OffsetDateTime) -> Result<(), MigrationError> {
     std::fs::create_dir_all(claims_dir).map_err(MigrationError::Io)?;
     let record = SchemaRecord {
         schema_version: version.to_string(),
-        migrated_at: at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+        migrated_at: crate::wire_format::iso_millis(at),
     };
     let path = claims_dir.join(SCHEMA_FILE);
     let json = serde_json::to_string_pretty(&record)

@@ -31,7 +31,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use chrono::Utc;
+use time::OffsetDateTime;
+
+use crate::wire_format::iso_millis;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -145,7 +147,7 @@ pub fn run(cmd: &JigCmd) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 fn cmd_run(scenario_name: &str, manifest_name: &str) -> Result<()> {
-    let started_at = Utc::now();
+    let started_at = OffsetDateTime::now_utc();
 
     // Resolve scenario path.
     let scenario_path = resolve_scenario(scenario_name)?;
@@ -161,10 +163,10 @@ fn cmd_run(scenario_name: &str, manifest_name: &str) -> Result<()> {
     // Parse manifest TOML.
     let manifest = manifest::load(&manifest_path)?;
 
-    let finished_at = Utc::now();
+    let finished_at = OffsetDateTime::now_utc();
 
     // Generate a unique run ID: <timestamp_ms>-<random_hex_8>.
-    let ts_ms = started_at.timestamp_millis();
+    let ts_ms = started_at.unix_timestamp_nanos().div_euclid(1_000_000);
     let rand_hex = random_hex8();
     let run_id = format!("{ts_ms}-{rand_hex}");
 
@@ -183,8 +185,8 @@ fn cmd_run(scenario_name: &str, manifest_name: &str) -> Result<()> {
         run_id: run_id.clone(),
         scenario_name: scenario_file.scenario.name.clone(),
         manifest_name: manifest.name.clone(),
-        started_at: started_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        finished_at: finished_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        started_at: iso_millis(started_at),
+        finished_at: iso_millis(finished_at),
         status: "pending".to_string(),
         scenario: scenario_value,
         manifest: ManifestSummary {
@@ -612,8 +614,8 @@ mod tests {
     #[test]
     fn result_json_has_required_fields() {
         let scenario: ScenarioFile = toml::from_str(PLAN_A_SPEC_TOML).unwrap();
-        let now = Utc::now();
-        let ts = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let now = OffsetDateTime::now_utc();
+        let ts = iso_millis(now);
 
         let result = JigResult {
             run_id: "1234567890-abcd1234".to_string(),
@@ -676,8 +678,8 @@ mod tests {
         fs::create_dir_all(&jig_dir).unwrap();
 
         let scenario: ScenarioFile = toml::from_str(PLAN_A_SPEC_TOML).unwrap();
-        let now = Utc::now();
-        let ts = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let now = OffsetDateTime::now_utc();
+        let ts = iso_millis(now);
         let run_id = "1717000000000-cafebabe".to_string();
 
         let result = JigResult {

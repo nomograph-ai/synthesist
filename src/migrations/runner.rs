@@ -10,7 +10,7 @@
 
 use std::path::Path;
 
-use chrono::Utc;
+use time::OffsetDateTime;
 
 use super::{Migration, MigrationError, MigrationOpts, MigrationReport, registry, schema};
 
@@ -174,7 +174,7 @@ pub fn apply_chain(
 
         // Write schema.json after each successful step (skip in dry-run).
         if !opts.dry_run {
-            schema::write(&claims, migration.to_version(), Utc::now())?;
+            schema::write(&claims, migration.to_version(), OffsetDateTime::now_utc())?;
         }
 
         reports.push(report);
@@ -193,7 +193,6 @@ mod tests {
     use super::*;
     use crate::migrations::V3_SCHEMA_VERSION;
     use crate::migrations::v2_to_v3::V2ToV3;
-    use chrono::Utc;
     use nomograph_claim::claim::{Claim, ClaimType};
     use nomograph_claim::store::Store as V2Store;
     use serde_json::json;
@@ -361,7 +360,7 @@ mod tests {
     fn make_v2_store(root: &Path) {
         let claims = root.join("claims");
         let mut store = V2Store::init(&claims).expect("init v2 store");
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let claim = Claim {
             id: Claim::compute_id(
                 &ClaimType::Task,

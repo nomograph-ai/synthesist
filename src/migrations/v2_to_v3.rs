@@ -12,12 +12,12 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
 use nomograph_claim::asserter;
 use nomograph_claim::claim::{Claim, ClaimType};
 use nomograph_claim::log::LogWriter;
 use nomograph_claim::store::Store;
 use serde_json::{Map, Value};
+use time::OffsetDateTime;
 
 use super::{Migration, MigrationError, MigrationOpts, MigrationReport, V3_SCHEMA_VERSION};
 
@@ -260,8 +260,8 @@ pub fn module_for_type(t: &ClaimType) -> Result<&'static str, MigrationError> {
 // to the one in `crate::store`. Both now live in `crate::wire_format`
 // (review item #10 / #1: extract wire_format module).
 
-fn format_iso(dt: DateTime<Utc>) -> String {
-    dt.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+fn format_iso(dt: OffsetDateTime) -> String {
+    crate::wire_format::iso_millis(dt)
 }
 
 // ---------------------------------------------------------------------------
@@ -297,20 +297,20 @@ fn write_tarball_backup(root: &Path) -> Result<PathBuf, MigrationError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
     use serde_json::json;
+    use time::macros::datetime;
 
     fn fake_claim(ty: ClaimType, id: &str, props: Value) -> Claim {
         Claim {
             id: id.to_string(),
             claim_type: ty,
             props,
-            valid_from: Utc.with_ymd_and_hms(2026, 5, 5, 17, 43, 11).unwrap(),
+            valid_from: datetime!(2026-05-05 17:43:11 UTC),
             valid_until: None,
             supersedes: None,
             parent_asserter: None,
             asserted_by: "user:local:agd".to_string(),
-            asserted_at: Utc.with_ymd_and_hms(2026, 5, 5, 17, 43, 11).unwrap(),
+            asserted_at: datetime!(2026-05-05 17:43:11 UTC),
         }
     }
 
@@ -491,7 +491,7 @@ mod tests {
 
     #[test]
     fn format_iso_produces_ms_precision_with_z() {
-        let t = Utc.with_ymd_and_hms(2026, 5, 29, 4, 30, 0).unwrap();
+        let t = datetime!(2026-05-29 04:30:00 UTC);
         let s = format_iso(t);
         assert!(s.starts_with("2026-05-29T04:30:00.000"));
         assert!(s.ends_with('Z'));

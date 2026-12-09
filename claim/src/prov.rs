@@ -5,7 +5,9 @@
 //! from [`crate::jsonld::PROV_NS`] so that they can be used in const
 //! contexts without any runtime cost.
 
-use chrono::Utc;
+use time::OffsetDateTime;
+
+use crate::ts;
 
 /// Full IRI for `prov:generatedAtTime`.
 pub const GENERATED_AT_TIME: &str = "http://www.w3.org/ns/prov#generatedAtTime";
@@ -24,8 +26,7 @@ pub const WAS_REVISION_OF: &str = "http://www.w3.org/ns/prov#wasRevisionOf";
 /// Millisecond precision matches the v2.5 `asserted_at` format; the
 /// migration tool relies on exactly three decimal digits.
 pub fn now_iso() -> String {
-    let now = Utc::now();
-    now.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+    ts::iso_millis(OffsetDateTime::now_utc())
 }
 
 #[cfg(test)]
@@ -60,13 +61,13 @@ mod tests {
         // Must end with Z.
         assert!(ts.ends_with('Z'), "timestamp must end with Z: {ts}");
 
-        // Must parse as RFC 3339 (chrono validates the full format).
-        let parsed = chrono::DateTime::parse_from_rfc3339(&ts)
+        // Must parse as RFC 3339 (the parser validates the full format).
+        let parsed = OffsetDateTime::parse(&ts, &time::format_description::well_known::Rfc3339)
             .unwrap_or_else(|e| panic!("not valid RFC 3339: {ts} -- {e}"));
 
         // The parsed value must round-trip to the same string (ensures
         // no excess precision was silently truncated).
-        let round_tripped = parsed.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+        let round_tripped = crate::ts::iso_millis(parsed);
         assert_eq!(ts, round_tripped, "round-trip mismatch");
 
         // Exactly three digits after the decimal point, before the Z.

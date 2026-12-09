@@ -26,6 +26,24 @@
 use std::sync::LazyLock;
 
 use serde_json::{Value, json};
+use time::macros::format_description;
+use time::{OffsetDateTime, UtcOffset};
+
+/// Format `dt` as the canonical `xsd:dateTime` string
+/// `YYYY-MM-DDTHH:MM:SS.mmmZ`: UTC, exactly three fractional digits
+/// (truncated, never rounded), trailing `Z`.
+///
+/// This is the timestamp form every synthesist-written document uses;
+/// its lexical order equals chronological order.
+pub fn iso_millis(dt: OffsetDateTime) -> String {
+    let fmt =
+        format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z");
+    // Formatting a calendar date-time with a literal-only description
+    // cannot fail: every component is present and nothing is fallible.
+    dt.to_offset(UtcOffset::UTC)
+        .format(fmt)
+        .expect("canonical timestamp format is infallible")
+}
 
 /// Synthesist module prefix used in compact-form IRIs and `@context`.
 pub const MODULE_PREFIX: &str = "synthesist";

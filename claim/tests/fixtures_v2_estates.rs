@@ -19,7 +19,7 @@
 //! returns the FULL claim count. If it returns fewer, the shim drops
 //! snapshot.amc content -- the suspected 4th failure.
 //!
-//! Determinism: all timestamps are FIXED (chrono `with_ymd_and_hms`), so the
+//! Determinism: all timestamps are FIXED (explicit calendar components), so the
 //! content-hashed claim IDS are reproducible. The on-disk Automerge BYTES are
 //! NOT byte-reproducible: `Store::init` mints a random Automerge actor id per
 //! call, so `genesis.amc`, the `changes/<hash>.amc` filenames, and
@@ -40,9 +40,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, TimeZone, Utc};
 use nomograph_claim::{Claim, ClaimType, Store};
 use serde_json::json;
+use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time};
 
 /// `claims/config.toml` content written by v2.5.2.
 const CONFIG_TOML: &str = "schema_version = \"0.1\"\n";
@@ -56,18 +56,19 @@ fn fixtures_root() -> PathBuf {
 }
 
 /// Fixed timestamp helper.
-fn ts(y: i32, mo: u32, d: u32, h: u32, mi: u32, s: u32) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(y, mo, d, h, mi, s).single().unwrap()
+fn ts(y: i32, mo: u8, d: u8, h: u8, mi: u8, s: u8) -> OffsetDateTime {
+    let date = Date::from_calendar_date(y, Month::try_from(mo).unwrap(), d).unwrap();
+    PrimitiveDateTime::new(date, Time::from_hms(h, mi, s).unwrap()).assume_utc()
 }
 
 /// Build a claim with FIXED timestamps so the content hash (and thus the
 /// on-disk bytes) is reproducible. Mirrors `Claim::new` but without
-/// `Utc::now()`.
+/// `OffsetDateTime::now_utc()`.
 fn fixed_claim(
     claim_type: ClaimType,
     props: serde_json::Value,
     asserted_by: &str,
-    at: DateTime<Utc>,
+    at: OffsetDateTime,
 ) -> Claim {
     let id = Claim::compute_id(&claim_type, &props, at, asserted_by, at);
     Claim {

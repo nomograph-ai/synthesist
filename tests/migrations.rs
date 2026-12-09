@@ -19,7 +19,6 @@
 use std::path::Path;
 
 use assert_cmd::prelude::*;
-use chrono::Utc;
 use nomograph_claim::claim::{Claim, ClaimType};
 use nomograph_claim::store::Store as V2Store;
 use nomograph_synthesist::migrations::{
@@ -27,6 +26,7 @@ use nomograph_synthesist::migrations::{
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use time::OffsetDateTime;
 
 // ---------------------------------------------------------------------------
 // Fixture helpers
@@ -38,7 +38,7 @@ use tempfile::TempDir;
 fn make_v2_store(dir: &Path) -> std::path::PathBuf {
     let claims = dir.join("claims");
     let mut store = V2Store::init(&claims).expect("init v2 store");
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
 
     let task_claim = Claim {
         id: Claim::compute_id(
