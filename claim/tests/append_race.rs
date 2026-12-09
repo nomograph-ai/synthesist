@@ -2,11 +2,11 @@
 //!
 //! Real usage gives every session its own log, but two processes can
 //! share a session (an agent and its sub-agent, a retried command, a
-//! script reusing `SYNTHESIST_SESSION`). `LogWriter::append` reads the
-//! whole log, writes it plus the new line to a fixed `log.jsonl.tmp`,
-//! and renames that over `log.jsonl`. Two concurrent appends share the
-//! temp file and each rename publishes a snapshot that may miss the
-//! other's line.
+//! script reusing `SYNTHESIST_SESSION`). The original `LogWriter::append`
+//! read the whole log, wrote it plus the new line to a fixed
+//! `log.jsonl.tmp`, and renamed that over `log.jsonl`: concurrent appends
+//! shared the temp file and each rename published a snapshot that could
+//! miss the other's line. The writer now appends under a per-log lock.
 //!
 //! The parent re-executes this test binary in child mode
 //! (`SUBSTRATE_RACE_DIR` set) N times. Children wait on a start file,
@@ -16,7 +16,7 @@
 //! have returned an error. Prints one `SUBSTRATE_RESULT` line.
 //!
 //! Run: `SUBSTRATE_N=7 cargo test -p nomograph-claim --release
-//!       --test append_race -- --include-ignored --nocapture`
+//!       --test append_race -- --nocapture`
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -177,10 +177,10 @@ fn append_single_process_keeps_every_line() {
     assert_eq!(v["present_ids"], v["attempted"], "{v}");
 }
 
-/// Desired end state: concurrent appends to one log lose nothing.
-/// Fails today: lines are lost and appends error on the shared temp file.
+/// Concurrent appends to one log lose nothing, tear nothing, and never
+/// error just because another writer is active (substrate t3: locked
+/// O_APPEND writes; the old temp+rename writer failed this).
 #[test]
-#[ignore = "substrate t3: safe append (no lost or torn lines with concurrent writers)"]
 fn append_concurrent_processes_keep_every_line() {
     let v = race(env_usize("SUBSTRATE_N", 7));
     let bad = v["append_errors"] != json!(0)
