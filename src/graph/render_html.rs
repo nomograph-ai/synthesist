@@ -182,7 +182,11 @@ mod tests {
     #[test]
     fn page_is_offline_and_self_contained() {
         let html = render(&fixtures::doc()).unwrap();
-        let lower = html.to_ascii_lowercase();
+        // The SVG namespace name (createElementNS) is an identifier, not
+        // a fetch; nothing else may name a URL.
+        let lower = html
+            .to_ascii_lowercase()
+            .replace("\"http://www.w3.org/2000/svg\"", "");
         assert!(!lower.contains("http://") && !lower.contains("https://"));
         assert!(!lower.contains("<script src") && !lower.contains("<link"));
         assert!(!lower.contains("@import"));
