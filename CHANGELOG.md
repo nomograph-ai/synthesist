@@ -1,5 +1,37 @@
 # Changelog
 
+## [3.0.1] - 2026-12-09
+
+Security and dependency maintenance. No CLI changes and no change to
+the on-disk claim-log format; upgrading from 3.0.0 is a drop-in binary
+swap, and existing `claims/_view.gamma` caches open unchanged.
+
+### Security
+- `serde_json` 1.0.154 -> 1.0.157, fixing RUSTSEC-2026-0649
+  (deserializing `RawValue` from a map skipped JSON validation) and
+  RUSTSEC-2026-0650 (parsing a `Value` from untrusted input could
+  overflow the stack). Synthesist parses claim logs exchanged between
+  peers, so treat the 3.0.0 binaries as affected and upgrade.
+- Removed `chrono`, flagged unmaintained by RUSTSEC-2026-0543. All
+  timestamp handling now uses `time`, which the binary already
+  depended on. `pin-project-lite` moves off a yanked release.
+
+### Changed
+- `redb` 4 -> 5 for the gamma index. The gamma tables use none of the
+  types whose encoding changed in redb 5, so an index written by 3.0.0
+  is read as-is.
+- Written timestamps keep the exact `YYYY-MM-DDTHH:MM:SS.mmmZ` form,
+  and claim ids are unchanged (they hash integer epoch milliseconds).
+- Routine dependency and CI updates (clap, blake3, toml, thiserror,
+  flate2, automerge 0.12, pipeline component v5.15.2, alpine 3.25).
+
+### Library (`nomograph-claim`)
+- The deprecated v2-read `Claim` struct's `valid_from`, `valid_until`
+  and `asserted_at` fields are now `time::OffsetDateTime` (previously
+  `chrono::DateTime<Utc>`). Code that reads or constructs these fields
+  must switch types. They still serialize as RFC 3339 strings and
+  still deserialize payloads written by 3.0.0.
+
 ## [3.0.0] - 2026-08-03
 
 General availability. The rc.1-rc.3 cycle validated the v2-to-v3
