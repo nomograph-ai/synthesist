@@ -39,9 +39,13 @@ pub fn run(cmd: &TaskCmd, session: &Option<String>) -> Result<()> {
                 session,
             )
         }
-        TaskCmd::List { tree_spec, .. } => {
+        TaskCmd::List {
+            tree_spec,
+            human,
+            active,
+        } => {
             let (tree, spec) = parse_tree_spec(tree_spec)?;
-            cmd_task_list(&tree, &spec)
+            cmd_task_list(&tree, &spec, *active, *human)
         }
         TaskCmd::Show { tree_spec, task_id } => {
             let (tree, spec) = parse_tree_spec(tree_spec)?;
@@ -148,6 +152,7 @@ fn cmd_task_add(
     session: &Option<String>,
 ) -> Result<()> {
     let mut store = SynthStore::discover_for(session)?;
+    crate::parents::require_spec(&store, tree, spec)?;
     let existing = live_tasks(&store, tree, spec)?;
     let task_id = match id {
         Some(s) => s.to_string(),
@@ -189,12 +194,20 @@ fn cmd_task_add(
     json_out(&props)
 }
 
-fn cmd_task_list(tree: &str, spec: &str) -> Result<()> {
+/// `synthesist task list <tree>/<spec> [--active] [--human]`.
+/// `--active` hides cancelled tasks; `--human` prints a text table
+/// instead of JSON.
+fn cmd_task_list(tree: &str, spec: &str, active_only: bool, human: bool) -> Result<()> {
     let store = SynthStore::discover()?;
     let tasks: Vec<Value> = live_tasks(&store, tree, spec)?
         .into_iter()
         .map(|(_, p)| p)
+        .filter(|p| !active_only || p.get("status").and_then(|v| v.as_str()) != Some("cancelled"))
         .collect();
+    if human {
+        print!("{}", crate::task_table::render(&tasks));
+        return Ok(());
+    }
     json_out(&json!({ "tasks": tasks }))
 }
 

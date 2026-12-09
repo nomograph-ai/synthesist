@@ -65,6 +65,7 @@ fn cmd_add(
     // structured error. The CLI surface mirrors the rule in --help
     // so LLMs see it without round-tripping through an error.
     let mut store = SynthStore::discover_for(session)?;
+    crate::parents::require_spec(&store, tree, spec)?;
     let mut props = json!({
         "tree": tree,
         "spec": spec,

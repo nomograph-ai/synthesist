@@ -44,6 +44,17 @@ fn ok_json(dir: &TempDir, args: &[&str]) -> serde_json::Value {
         .unwrap_or_else(|e| panic!("{args:?} printed non-JSON ({e})"))
 }
 
+/// Run a command as session `s1`, expect failure, and return stderr.
+fn err_text(dir: &TempDir, args: &[&str]) -> String {
+    let out = synth(dir)
+        .args(["--session", "s1"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{args:?} should have failed");
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
 /// A fresh estate with session `s1` in PLAN, tree `k` and spec `k/s`.
 fn estate_in_plan() -> TempDir {
     let tmp = tempfile::tempdir().unwrap();
@@ -577,4 +588,164 @@ fn test_spec_update_keeps_agree_snapshot() {
     let spec = ok_json(&tmp, &["spec", "show", "k/s"]);
     assert_eq!(spec["goal"], "new goal");
     assert_eq!(spec["agree_snapshot"], pinned, "snapshot lost on update");
+}
+
+// -----------------------------------------------------------------------------
+// Writes need an existing, open parent (enforcement t8)
+// -----------------------------------------------------------------------------
+
+/// Every `add` command refuses a tree or spec that was never created,
+/// names what is missing, and writes nothing.
+#[test]
+fn test_add_commands_reject_missing_parents() {
+    let tmp = estate_in_plan();
+    let no_tree = "tree ghost does not exist";
+    let no_spec = "spec k/ghost does not exist";
+    let cases: [(&[&str], &str); 9] = [
+        (&["spec", "add", "ghost/s", "--goal", "g"], no_tree),
+        (&["task", "add", "ghost/s", "work"], no_tree),
+        (&["task", "add", "k/ghost", "work"], no_spec),
+        (&["discovery", "add", "ghost/s", "--finding", "f"], no_tree),
+        (&["discovery", "add", "k/ghost", "--finding", "f"], no_spec),
+        (
+            &["outcome", "add", "k/ghost", "--status", "completed"],
+            no_spec,
+        ),
+        (
+            &["campaign", "add", "ghost", "s", "--summary", "x"],
+            no_tree,
+        ),
+        (
+            &["campaign", "add", "k", "ghost", "--summary", "x"],
+            no_spec,
+        ),
+        (
+            &[
+                "campaign",
+                "add",
+                "ghost",
+                "later",
+                "--backlog",
+                "--title",
+                "x",
+            ],
+            no_tree,
+        ),
+    ];
+    for (args, expected) in cases {
+        let err = err_text(&tmp, args);
+        assert!(err.contains(expected), "{args:?}: {err}");
+        assert!(err.contains("synthesist "), "{args:?} names no fix: {err}");
+    }
+    assert_eq!(
+        ok_json(&tmp, &["task", "list", "k/ghost"])["tasks"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        ok_json(&tmp, &["spec", "list", "ghost"])["specs"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        ok_json(&tmp, &["discovery", "list", "k/ghost"])["discoveries"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        ok_json(&tmp, &["campaign", "list", "ghost"])["campaigns"],
+        serde_json::json!([])
+    );
+}
+
+/// The same commands succeed under an existing tree and spec, and a
+/// backlog campaign entry may name a spec that does not exist yet.
+#[test]
+fn test_add_commands_accept_existing_parents() {
+    let tmp = estate_in_plan();
+    ok_json(&tmp, &["task", "add", "k/s", "work"]);
+    ok_json(&tmp, &["discovery", "add", "k/s", "--finding", "f"]);
+    ok_json(&tmp, &["outcome", "add", "k/s", "--status", "completed"]);
+    ok_json(&tmp, &["campaign", "add", "k", "s", "--summary", "x"]);
+    ok_json(
+        &tmp,
+        &["campaign", "add", "k", "later", "--backlog", "--title", "x"],
+    );
+}
+
+/// A closed tree accepts no new specs, tasks or discoveries, and the
+/// error says the tree is closed rather than missing. Reads still work.
+#[test]
+fn test_add_commands_reject_closed_tree() {
+    let tmp = estate_in_plan();
+    ok_json(&tmp, &["task", "add", "k/s", "before close"]);
+    ok_json(&tmp, &["tree", "close", "k"]);
+    let cases: [&[&str]; 5] = [
+        &["spec", "add", "k/s2", "--goal", "g"],
+        &["task", "add", "k/s", "after close"],
+        &["discovery", "add", "k/s", "--finding", "f"],
+        &["outcome", "add", "k/s", "--status", "completed"],
+        &["campaign", "add", "k", "s", "--summary", "x"],
+    ];
+    for args in cases {
+        let err = err_text(&tmp, args);
+        assert!(err.contains("tree k is closed"), "{args:?}: {err}");
+    }
+    let tasks = ok_json(&tmp, &["task", "list", "k/s"]);
+    assert_eq!(tasks["tasks"].as_array().unwrap().len(), 1);
+}
+
+// -----------------------------------------------------------------------------
+// task list --active / --human (enforcement t8)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn test_task_list_active_hides_cancelled() {
+    let tmp = estate_in_plan();
+    ok_json(&tmp, &["task", "add", "k/s", "keep"]);
+    ok_json(&tmp, &["task", "add", "k/s", "drop"]);
+    ok_json(&tmp, &["task", "cancel", "k/s", "t2", "--reason", "no"]);
+    let ids = |v: &serde_json::Value| -> Vec<String> {
+        v["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(ids(&ok_json(&tmp, &["task", "list", "k/s"])), ["t1", "t2"]);
+    assert_eq!(
+        ids(&ok_json(&tmp, &["task", "list", "k/s", "--active"])),
+        ["t1"]
+    );
+}
+
+#[test]
+fn test_task_list_human_prints_a_table() {
+    let tmp = estate_in_plan();
+    ok_json(
+        &tmp,
+        &["task", "add", "k/s", "first thing", "--gate", "human"],
+    );
+    ok_json(
+        &tmp,
+        &["task", "add", "k/s", "second", "--depends-on", "t1"],
+    );
+    ok_json(&tmp, &["task", "cancel", "k/s", "t2"]);
+    let table = |extra: &[&str]| -> String {
+        let out = synth(&tmp)
+            .args(["task", "list", "k/s", "--human"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let all = table(&[]);
+    let lines: Vec<&str> = all.lines().collect();
+    assert_eq!(lines.len(), 3, "{all}");
+    assert!(lines[0].starts_with("ID"), "{all}");
+    assert!(lines[0].contains("STATUS") && lines[0].contains("SUMMARY"));
+    assert!(lines[1].contains("pending") && lines[1].contains("human"));
+    assert!(lines[1].ends_with("first thing"));
+    assert!(lines[2].contains("cancelled") && lines[2].contains("t1"));
+    assert!(serde_json::from_str::<serde_json::Value>(&all).is_err());
+    assert_eq!(table(&["--active"]).lines().count(), 2);
 }

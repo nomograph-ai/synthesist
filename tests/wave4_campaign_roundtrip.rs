@@ -33,6 +33,12 @@ fn campaign_add_both_kinds_then_list() {
         .args(["tree", "add", "campaigns"])
         .assert()
         .success();
+    // An active campaign entry must name an existing spec; a backlog
+    // entry (below) may name one that is still to be written.
+    synth_session(&dir, "m3")
+        .args(["spec", "add", "campaigns/active-one", "--goal", "g"])
+        .assert()
+        .success();
 
     // Active campaign with a summary.
     synth_session(&dir, "m3")

@@ -107,6 +107,7 @@ fn cmd_spec_add(
     }
 
     let mut store = SynthStore::discover_for(session)?;
+    crate::parents::require_open_tree(&store, tree)?;
     store.append(ClaimType::Spec, Value::Object(props), None)?;
 
     json_out(&json!({

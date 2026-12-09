@@ -95,6 +95,13 @@ fn cmd_add(
     }
 
     let mut store = SynthStore::discover_for(session)?;
+    // A backlog entry may name a spec that is still to be written; an
+    // active entry must point at one that exists.
+    if kind == "backlog" {
+        crate::parents::require_open_tree(&store, tree)?;
+    } else {
+        crate::parents::require_spec(&store, tree, spec_id)?;
+    }
     store.append(
         crate::claim_type::ClaimType::Campaign,
         Value::Object(props),

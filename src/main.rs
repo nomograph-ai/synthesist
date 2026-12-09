@@ -20,11 +20,13 @@ mod integrity;
 mod migrations;
 mod output;
 mod overlay;
+mod parents;
 mod schema;
 mod skill;
 mod store;
 mod surface;
 mod task_read;
+mod task_table;
 mod validation;
 mod wire_format;
 

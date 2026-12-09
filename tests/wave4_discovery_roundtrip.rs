@@ -34,6 +34,10 @@ fn discovery_add_then_list_returns_the_finding() {
         .args(["tree", "add", "demo", "--description", "M3 demo tree"])
         .assert()
         .success();
+    synth_session(&dir, "m3")
+        .args(["spec", "add", "demo/wave4", "--goal", "port wave 4"])
+        .assert()
+        .success();
 
     synth_session(&dir, "m3")
         .args([
