@@ -147,9 +147,10 @@ claims/
 The per-asserter logs are the source of truth. Each line is a
 self-contained JSON-LD document (inline `@context`, lowerCamelCase
 fields). `_view2.gamma` is a redb-backed POS/PSO triple index plus a
-canonical-doc table; it is a local cache keyed on the logs' heads and
+canonical-doc table; it is a local cache kept current from per-log records and
 rebuilt on demand. Delete it freely -- it costs only a one-time
-rebuild (measured ~60 ms on a 1.5K-claim corpus). A rebuild writes a
+rebuild, which is not free: measured on a large synthetic estate (38k
+claims, 50 MB of logs, 285 MB index) a cold build takes about 1.8 s. A rebuild writes a
 fresh `_view2.gamma.tmp-*` file and renames it over `_view2.gamma`, so
 the index never grows across rebuilds; ignore those patterns in git
 too.
@@ -162,6 +163,21 @@ started. A wait that makes no progress for 30 s fails with an error
 naming what is held (`NOMOGRAPH_INDEX_WAIT_MS` changes the limit).
 Binaries up to 3.0.1 used `_view.gamma`; it is safe to delete once
 they no longer run in the checkout.
+
+### Upgrading
+
+- The index is now `claims/_view2.gamma`. The old `claims/_view.gamma`
+  is no longer used and can be deleted.
+- Run the same synthesist version in every agent that shares one
+  checkout. Older binaries append to logs without taking the per-log
+  lock and open the old index exclusively, so mixing versions can lose
+  appended lines.
+- Platforms: developed and tested on Linux only (btrfs, NVMe). macOS is
+  untested; non-Unix targets have no inode/ctime fast path and no
+  lock-file serialisation.
+- Size: the index is roughly 5 to 6 times the size of the logs (285 MB
+  for 50 MB of logs on a large synthetic estate). It is gitignored and
+  disposable.
 
 Every update is a new claim that *supersedes* a previous one. Nothing
 is overwritten; the full history is preserved per field. Multi-user

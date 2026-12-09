@@ -181,6 +181,18 @@ verbs are public API on the `log`, `gamma`, and `claim` modules:
 Consuming modules (synthesist) map their own subcommands onto this API.
 Do not add public surface without updating BUILDING.md first.
 
+Public surface added by the shared index (to be recorded in BUILDING.md,
+which lives in the keaton repo and is not part of this checkout):
+`gamma::INDEX_FORMAT` (currently `"gamma-shared-2"`, the index format
+marker stored in `meta`; an index with another value is rebuilt, bump it
+on an incompatible table-layout or protocol change) and the environment
+variables `NOMOGRAPH_INDEX_WAIT_MS` (wait bound in ms, default 30000),
+`NOMOGRAPH_INDEX_TRACE` (any value other than empty or `0` prints one
+stderr line per rebuild, update, reuse and record refresh) and
+`NOMOGRAPH_INDEX_COPY_MAX` (bytes, default 25165824 = 24 MiB; an index at
+or below it is updated on a copy renamed over it, larger in place; `0`
+always in place).
+
 ## Release Checklist
 
 Before tagging:

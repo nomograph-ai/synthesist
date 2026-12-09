@@ -77,7 +77,11 @@ Each log line is a self-contained JSON-LD document: an inline
 prefixes, plus `@type`, `@id`, and lowerCamelCase predicate names. The
 multi-user merge is the union of every asserter's log; there is no
 merge step and no textual git conflict. `_view2.gamma` is a local cache
-keyed on the logs' heads; deleting it costs only a one-time rebuild.
+kept current from per-log records (length, prefix hash, file
+metadata), not line counts; deleting it costs a full rebuild on the next
+read (about 1.8 s on a large synthetic estate: 38k claims, 50 MB of
+logs, 285 MB index). The index is roughly 5 to 6 times the size of the
+logs. Developed and tested on Linux only; macOS is untested.
 
 ## Architecture
 

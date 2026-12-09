@@ -48,6 +48,22 @@ checkout. No CLI change and no change to the claim-log format.
   index; larger ones in place, in one redb transaction that readers in
   other processes share.
 
+### Documentation
+- **Performance and size claims corrected.** The 3.0.0 "Performance"
+  note below ("flat 20-40 ms", "~60 ms" rebuild, "corpus-decoupled")
+  described a 1.5K-claim corpus and does not hold at scale. Measured on
+  a large synthetic estate (2,300 logs, 38,453 claims, 50 MB of logs;
+  Linux, btrfs, NVMe, release build): index 285 MB and stable, cold
+  build about 1.8 s, warm `status` about 0.45 s, first read after a
+  one-claim write about 0.46 s. The "348x" v2-to-v3 size ratio in the
+  migration guide (and 378x / ~700x in proposal 002) covers git-tracked
+  bytes only; the shipped format measured 223x on the reference corpus,
+  and the local index is roughly 5 to 6 times the size of the logs.
+  README, migration guide, source comments and skill text were updated.
+- Platforms: developed and tested on Linux only; macOS is untested.
+  Run one synthesist version per checkout (older binaries append
+  without the lock).
+
 ### Changed
 - The index file is now `claims/_view2.gamma` (plus `.lock` and
   `.tmp-*` rebuild files, all gitignored). Binaries up to 3.0.1 keep
@@ -280,7 +296,10 @@ estate. See `MIGRATION-v2-to-v3.md` for the step-by-step playbook
 
 ### Performance
 
-- **Warm reads are flat and corpus-decoupled.** Measured release
+- **Warm reads are flat and corpus-decoupled.** (Correction: this
+  holds only for the 1.5K-claim corpus measured; on a 38k-claim estate
+  a warm read takes about 0.45 s and a cold index build about 1.8 s.
+  See Unreleased, Documentation.) Measured release
   build, fresh process, 1.5K-claim corpus: `status`, `task ready`,
   `conflicts`, `check`, and `overlay` all return in a flat 20-40 ms,
   independent of corpus size. A cold rebuild of the gamma index is a

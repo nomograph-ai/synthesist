@@ -30,7 +30,7 @@ State lives in `claims/` at the repo root (created by `synthesist init`).
   when a log was removed or rewritten. It is shared by concurrent
   synthesist processes: commands open it read-only, one process updates
   or rebuilds a stale index (serialised by the gitignored
-  `_view2.gamma.lock`; rebuilds are published by renaming a
+  `_view2.gamma.lock`; appends take a per-log `flock`; rebuilds are published by renaming a
   `_view2.gamma.tmp-*` file over it) while the others wait and reuse
   it. Waits fail after 30 s without progress
   (`NOMOGRAPH_INDEX_WAIT_MS`); `NOMOGRAPH_INDEX_TRACE=1` logs rebuilds

@@ -33,9 +33,13 @@
 //! `SynthStore` opens the disposable redb gamma index
 //! (`nomograph_claim::gamma::Gamma::open`) on the first read and
 //! reuses it for the rest of the process. The index rebuilds from the
-//! per-asserter logs only when the cache is absent or stale, so a cold
-//! open against a 1.5K-claim corpus finishes in milliseconds when
-//! heads have not changed.
+//! per-asserter logs only when the cache is absent or stale: appended
+//! lines are indexed incrementally, and a removed or rewritten log
+//! forces a full rebuild. Cost grows with the corpus. Measured on a
+//! large synthetic estate (38k claims, 2,300 logs, 50 MB of logs,
+//! 285 MB index; Linux, NVMe): a warm `status` takes about 0.45 s, the
+//! first read after a one-claim write about 0.46 s, a cold build about
+//! 1.8 s.
 //!
 //! Commands that need to walk every claim raw (`cmd_check`,
 //! `cmd_export`) get an iterator via `iter_claims`.

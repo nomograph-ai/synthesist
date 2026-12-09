@@ -15,6 +15,18 @@ The substrate contract (JSON-LD on disk, per-asserter logs, PROV-O attribution, 
 
 Acceptance criteria, kill-switches, and out-of-scope items are explicit in the relevant sections below.
 
+> **Note (2026-12-09).** The 378x and ~700x figures in this proposal
+> are the 2026-05-28 measurements and describe git-tracked bytes only
+> (`.amc` change files versus JSON-LD logs). The shipped v3 format
+> measured 223x smaller on the reference corpus, not 378x. The local
+> gitignored redb index is not counted in either figure: it is
+> roughly 5 to 6 times the size of the logs (285 MB for 50 MB of logs
+> on a large synthetic estate). The latency targets in the
+> acceptance criteria below (for example "under 50 ms" at ~1500
+> claims) were never confirmed at scale: on a large synthetic estate
+> (38k claims) a warm `status` took about 0.45 s and a cold index build
+> about 1.8 s, so cost grows with the corpus.
+
 ## Why v3
 
 Three pressures converged on 2026-05-28:
