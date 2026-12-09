@@ -267,13 +267,19 @@ diamond conflicts surface via `synthesist conflicts`.
 | Sessions | `session start`, `session close` (`--start-id`), `session list`, `session status` |
 | Phase | `phase show` (alias `phase get`), `phase set` |
 | Overlays | `overlay list`, `overlay run <name>` |
+| Graph | `graph` (`--tree`, `--spec`, `--task-status`, `--spec-status`, `--ready`, `--gated`, `--search`, `--search-mode`, `--include`, `--detail`, `--no-ghosts`, `--format json`) |
 | Jig | `jig run`, `jig list-scenarios`, `jig list-manifests`, `jig report` |
 | Data | `export`, `import`, `migrate list`, `migrate status`, `migrate run`, `migrate v2-to-v3` |
 
 Reads run as typed passes over the gamma index. **Overlays** are named
 analysis passes (e.g. `plan-at-risk`, dangling supersedes, diamond
 conflicts) that return structured hits; run `overlay list` for the
-catalog. There is no ad-hoc query subcommand: `synthesist sql` and
+catalog. **`graph`** projects the whole estate as one JSON document
+(`synthesist.graph/1`: tree/spec/task nodes with readiness, rollups and
+dirty-data markers, plus `contains` / `depends_on` / `superseded_by` /
+`blocked_by` edges) for visual renderers and agents; it reads the logs
+directly, never opens the gamma index, and writes nothing. There is no
+ad-hoc query subcommand: `synthesist sql` and
 `synthesist query --sparql` are retired along with the SQLite and
 Oxigraph runtimes.
 
