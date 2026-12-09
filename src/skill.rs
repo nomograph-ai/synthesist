@@ -361,7 +361,7 @@ synthesist graph --tree upstream --task-status pending,in_progress
 synthesist graph --spec upstream/auth --ready      # ready tasks; neighbours kept as ghosts
 synthesist graph --search oauth --search-mode filter
 synthesist graph --include discoveries,closed-trees --detail
-synthesist graph --format html > graph.html        # offline page: Overview + Layered DAG
+synthesist graph --format html -o graph.html --open  # offline page: Overview + Layered DAG
 synthesist graph --tree upstream --format dot      # Graphviz (dot -Tsvg)
 synthesist graph --spec upstream/auth --format mermaid  # max 100 task nodes
 ```
@@ -682,7 +682,7 @@ synthesist graph --tree upstream --task-status pending,in_progress
 synthesist graph --spec upstream/auth --ready      # ready tasks; neighbours kept as ghosts
 synthesist graph --search oauth --search-mode filter
 synthesist graph --include discoveries,closed-trees --detail
-synthesist graph --format html > graph.html        # offline page: Overview + Layered DAG
+synthesist graph --format html -o graph.html --open  # offline page: Overview + Layered DAG
 synthesist graph --tree upstream --format dot      # Graphviz (dot -Tsvg)
 synthesist graph --spec upstream/auth --format mermaid  # max 100 task nodes
 ```

@@ -245,6 +245,14 @@ pub struct GraphArgs {
     /// mermaid (refuses more than 100 task nodes).
     #[arg(long, default_value = "json", value_parser = ["json", "html", "dot", "mermaid"])]
     pub format: String,
+    /// Write the rendering to FILE instead of stdout; stdout then gets
+    /// a one-line JSON receipt (path, format, bytes).
+    #[arg(long, short = 'o', value_name = "FILE")]
+    pub output: Option<std::path::PathBuf>,
+    /// After writing --output, open the file with the system's default
+    /// application (a browser for html). Requires --output.
+    #[arg(long, requires = "output")]
+    pub open: bool,
 }
 
 // --- Surface ---

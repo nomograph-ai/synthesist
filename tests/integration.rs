@@ -1038,6 +1038,38 @@ mod graph {
     }
 
     #[test]
+    fn output_writes_the_file_and_prints_a_receipt() {
+        let tmp = tempfile::tempdir().unwrap();
+        standard(tmp.path());
+        let target = tmp.path().join("graph.html");
+        let stdout = graph_out(
+            tmp.path(),
+            &["--format", "html", "--output", target.to_str().unwrap()],
+        );
+        let receipt: Value = serde_json::from_str(&stdout).unwrap();
+        let written = std::fs::read_to_string(&target).unwrap();
+        assert_eq!(receipt["format"], "html");
+        assert_eq!(receipt["opened"], false);
+        assert_eq!(receipt["bytes"], written.len());
+        assert!(written.starts_with("<!DOCTYPE html>"));
+        assert!(written.contains("task:p/s/t3"));
+    }
+
+    #[test]
+    fn open_requires_output_and_unwritable_output_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        standard(tmp.path());
+        graph_cmd(tmp.path(), &["--format", "html", "--open"])
+            .assert()
+            .failure();
+        let missing = tmp.path().join("no-such-dir").join("g.html");
+        graph_cmd(tmp.path(), &["--output", missing.to_str().unwrap()])
+            .assert()
+            .failure();
+        assert!(!missing.exists());
+    }
+
+    #[test]
     fn format_html_is_one_offline_page_with_detail() {
         let tmp = tempfile::tempdir().unwrap();
         standard(tmp.path());
