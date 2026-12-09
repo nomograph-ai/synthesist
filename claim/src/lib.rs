@@ -15,6 +15,7 @@ mod ts;
 // v3 substrate modules.
 pub mod asserter;
 pub mod gamma;
+mod gamma_file;
 pub mod heads;
 pub mod jsonld;
 pub mod log;

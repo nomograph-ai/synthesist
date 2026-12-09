@@ -44,6 +44,7 @@ use anyhow::{Context, Result};
 use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 use serde_json::Value;
 
+use crate::gamma_file;
 use crate::heads;
 use crate::log::LogReader;
 
@@ -91,10 +92,26 @@ impl Gamma {
     /// index was last built against; the full rebuild runs only when they
     /// differ. Every CLI command is a fresh process, so this heads check
     /// is what keeps the cache correct across process boundaries.
+    ///
+    /// A rebuild writes a fresh index file next to `index_path` and
+    /// renames it over `index_path` (see `gamma_file`); the returned
+    /// handle then refers to the new file.
     pub fn open(index_path: &Path, claims_dir: &Path) -> Result<Self> {
         if let Some(parent) = index_path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create index parent {}", parent.display()))?;
+        }
+        if !index_path.exists() {
+            // Cold start: build straight into a fresh file and publish
+            // it. Nothing to open (or lock) first.
+            let current =
+                heads::current_heads(claims_dir).context("compute current heads for gamma sync")?;
+            let (db, _stats) =
+                gamma_file::build_and_publish(index_path, |db| fill(db, claims_dir, &current))?;
+            return Ok(Self {
+                db,
+                index_path: Some(index_path.to_path_buf()),
+            });
         }
         let db = Database::create(index_path)
             .with_context(|| format!("open gamma index at {}", index_path.display()))?;
@@ -144,86 +161,31 @@ impl Gamma {
         Ok(Some(stats))
     }
 
-    /// Force a full rebuild from the log union, regardless of heads.
+    /// Full rebuild from the log union, regardless of heads.
     ///
-    /// Clears every table and re-ingests the union, then records the
-    /// supplied heads signal in `meta`.
+    /// Builds a complete index into a FRESH database and swaps it in;
+    /// the old one is never cleared in place (that left every old page
+    /// in the file next to the new ones, so the file only grew). On disk
+    /// the fresh database is a uniquely named temp file next to the
+    /// index, atomically renamed over it once committed (see
+    /// `gamma_file::build_and_publish`); in memory it simply replaces `self.db`.
     fn rebuild(&mut self, claims_dir: &Path, heads_signal: &str) -> Result<RebuildStats> {
-        let reader = LogReader::new(claims_dir)?;
-
-        let mut claims_loaded = 0usize;
-        let mut parse_failures = 0usize;
-        let mut datetime_violations = 0usize;
-        let mut triples = 0u64;
-
-        let w = self.db.begin_write().context("begin gamma write txn")?;
-        {
-            let mut pos = w.open_table(POS).context("open pos table")?;
-            let mut pso = w.open_table(PSO).context("open pso table")?;
-            let mut docs = w.open_table(DOCS).context("open docs table")?;
-            let mut meta = w.open_table(META).context("open meta table")?;
-
-            // Clear tables so the index matches the log union exactly.
-            // redb has no truncate; retain+drain by collecting keys.
-            clear_table(&mut pos)?;
-            clear_pso(&mut pso)?;
-            clear_docs(&mut docs)?;
-            clear_meta(&mut meta)?;
-
-            for item in reader.iter_claims() {
-                let claim = match item {
-                    Ok(c) => c,
-                    Err(_) => {
-                        parse_failures += 1;
-                        continue;
-                    }
-                };
-                let id = claim.id.as_str().to_string();
-                let obj = match claim.raw.as_object() {
-                    Some(o) => o,
-                    None => {
-                        parse_failures += 1;
-                        continue;
-                    }
-                };
-
-                // Store the canonical doc verbatim.
-                let doc_json = serde_json::to_string(&claim.raw)
-                    .context("re-serialize claim doc for docs table")?;
-                docs.insert(id.as_str(), doc_json.as_str())
-                    .context("insert into docs table")?;
-
-                // Index scalar + member predicates into POS/PSO.
-                for (pred, value) in obj {
-                    if pred == "@id" || pred == "@context" {
-                        continue;
-                    }
-                    if pred == GENERATED_AT_PRED
-                        && let Some(ts) = value.as_str()
-                        && !is_canonical_datetime(ts)
-                    {
-                        datetime_violations += 1;
-                    }
-                    for obj_str in scalar_members(value) {
-                        insert_triple(&mut pos, &mut pso, pred, &id, &obj_str)?;
-                        triples += 1;
-                    }
-                }
-
-                claims_loaded += 1;
+        match self.index_path.clone() {
+            Some(path) => {
+                let (db, stats) =
+                    gamma_file::build_and_publish(&path, |db| fill(db, claims_dir, heads_signal))?;
+                self.db = db;
+                Ok(stats)
             }
-
-            meta.insert(META_HEADS_KEY, heads_signal)
-                .context("record heads signal in meta")?;
+            None => {
+                let db = Database::builder()
+                    .create_with_backend(redb::backends::InMemoryBackend::new())
+                    .context("create in-memory gamma index")?;
+                let stats = fill(&db, claims_dir, heads_signal)?;
+                self.db = db;
+                Ok(stats)
+            }
         }
-        w.commit().context("commit gamma rebuild")?;
-
-        Ok(RebuildStats {
-            claims_loaded,
-            triples_count: triples,
-            parse_failures,
-            datetime_violations,
-        })
     }
 
     /// Read the heads signal recorded by the last rebuild.
@@ -882,40 +844,76 @@ fn doc_string_array(doc: &Value, pred: &str) -> Vec<String> {
     }
 }
 
-// redb 4 has no table truncate; drain by collecting then removing keys.
-fn clear_table(t: &mut redb::Table<&str, ()>) -> Result<()> {
-    let keys: Vec<String> = t
-        .iter()?
-        .map(|item| item.map(|(k, _)| k.value().to_string()))
-        .collect::<std::result::Result<_, _>>()?;
-    for k in keys {
-        t.remove(k.as_str())?;
-    }
-    Ok(())
-}
+/// Ingest the log union under `claims_dir` into `db`, which must be a
+/// FRESH (empty) database, and record `heads_signal` in `meta`. One
+/// write transaction.
+fn fill(db: &Database, claims_dir: &Path, heads_signal: &str) -> Result<RebuildStats> {
+    let reader = LogReader::new(claims_dir)?;
 
-fn clear_pso(t: &mut redb::Table<&str, ()>) -> Result<()> {
-    clear_table(t)
-}
+    let mut claims_loaded = 0usize;
+    let mut parse_failures = 0usize;
+    let mut datetime_violations = 0usize;
+    let mut triples = 0u64;
 
-fn clear_docs(t: &mut redb::Table<&str, &str>) -> Result<()> {
-    let keys: Vec<String> = t
-        .iter()?
-        .map(|item| item.map(|(k, _)| k.value().to_string()))
-        .collect::<std::result::Result<_, _>>()?;
-    for k in keys {
-        t.remove(k.as_str())?;
-    }
-    Ok(())
-}
+    let w = db.begin_write().context("begin gamma write txn")?;
+    {
+        let mut pos = w.open_table(POS).context("open pos table")?;
+        let mut pso = w.open_table(PSO).context("open pso table")?;
+        let mut docs = w.open_table(DOCS).context("open docs table")?;
+        let mut meta = w.open_table(META).context("open meta table")?;
 
-fn clear_meta(t: &mut redb::Table<&str, &str>) -> Result<()> {
-    let keys: Vec<String> = t
-        .iter()?
-        .map(|item| item.map(|(k, _)| k.value().to_string()))
-        .collect::<std::result::Result<_, _>>()?;
-    for k in keys {
-        t.remove(k.as_str())?;
+        for item in reader.iter_claims() {
+            let claim = match item {
+                Ok(c) => c,
+                Err(_) => {
+                    parse_failures += 1;
+                    continue;
+                }
+            };
+            let id = claim.id.as_str().to_string();
+            let obj = match claim.raw.as_object() {
+                Some(o) => o,
+                None => {
+                    parse_failures += 1;
+                    continue;
+                }
+            };
+
+            // Store the canonical doc verbatim.
+            let doc_json = serde_json::to_string(&claim.raw)
+                .context("re-serialize claim doc for docs table")?;
+            docs.insert(id.as_str(), doc_json.as_str())
+                .context("insert into docs table")?;
+
+            // Index scalar + member predicates into POS/PSO.
+            for (pred, value) in obj {
+                if pred == "@id" || pred == "@context" {
+                    continue;
+                }
+                if pred == GENERATED_AT_PRED
+                    && let Some(ts) = value.as_str()
+                    && !is_canonical_datetime(ts)
+                {
+                    datetime_violations += 1;
+                }
+                for obj_str in scalar_members(value) {
+                    insert_triple(&mut pos, &mut pso, pred, &id, &obj_str)?;
+                    triples += 1;
+                }
+            }
+
+            claims_loaded += 1;
+        }
+
+        meta.insert(META_HEADS_KEY, heads_signal)
+            .context("record heads signal in meta")?;
     }
-    Ok(())
+    w.commit().context("commit gamma rebuild")?;
+
+    Ok(RebuildStats {
+        claims_loaded,
+        triples_count: triples,
+        parse_failures,
+        datetime_violations,
+    })
 }
