@@ -151,6 +151,7 @@ fn shapes() -> Vec<NodeShape> {
                 PropShape::opt_enum("gate", task::GATES),
                 PropShape::opt_str("description"),
                 PropShape::opt_str("owner"),
+                PropShape::opt_str("gate_approved_by"),
                 PropShape::many_literal("depends_on"),
                 PropShape::many_literal("files"),
             ],

@@ -114,6 +114,85 @@ pub fn check_transition(path: &str, status: &str, action: TaskAction) -> Result<
     );
 }
 
+/// Who is running a task command: the session it is attributed to and
+/// whether `--force` was passed.
+#[derive(Debug, Clone, Copy)]
+pub struct Actor<'a> {
+    pub session: &'a Option<String>,
+    pub force: bool,
+}
+
+impl Actor<'_> {
+    /// The session id, when one is set and non-empty.
+    pub fn session_id(&self) -> Option<&str> {
+        self.session.as_deref().filter(|s| !s.is_empty())
+    }
+}
+
+/// Check that `actor` may act on a task owned by `owner`.
+///
+/// A task belongs to the session that claimed it until it is reset.
+/// Another session's command on it is refused; `--force` takes the task
+/// over. `claim` is exempt: it is how a task gets an owner. Returns
+/// `true` when the write is a forced takeover.
+pub fn check_owner(
+    path: &str,
+    owner: Option<&str>,
+    action: TaskAction,
+    actor: &Actor<'_>,
+) -> Result<bool> {
+    let Some(owner) = owner.filter(|o| !o.is_empty()) else {
+        return Ok(false);
+    };
+    if action == TaskAction::Claim || actor.session_id() == Some(owner) {
+        return Ok(false);
+    }
+    if actor.force {
+        return Ok(true);
+    }
+    bail!(
+        "task {path} already owned by {owner}; `task {}` is accepted only from the \
+         owning session. Pass --force to take the task over.",
+        action.command(),
+    );
+}
+
+/// Check that every dependency of a task being claimed is done.
+/// `deps` pairs each dependency id with its live status, `None` when no
+/// such task exists. A cancelled dependency is unmet.
+pub fn check_dependencies(path: &str, deps: &[(String, Option<String>)]) -> Result<()> {
+    let unmet: Vec<String> = deps
+        .iter()
+        .filter(|(_, status)| status.as_deref() != Some("done"))
+        .map(|(id, status)| match status.as_deref() {
+            Some(s) => format!("dependency {id} is {}, not done", effective_status(s)),
+            None => format!("dependency {id} does not exist"),
+        })
+        .collect();
+    if unmet.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "task {path} cannot be claimed: {}. `task claim` is accepted only when every \
+         dependency is done; complete them first, or change the list with \
+         `synthesist task update <tree/spec> <id> --depends-on <ids>`.",
+        unmet.join("; "),
+    );
+}
+
+/// Check the human gate on a task being claimed. A task with
+/// `gate=human` needs the name of the person who approved it; the
+/// caller records that name on the claim. `--force` does not lift this.
+pub fn check_gate(path: &str, gate: Option<&str>, approved_by: Option<&str>) -> Result<()> {
+    if gate != Some("human") || approved_by.is_some_and(|a| !a.trim().is_empty()) {
+        return Ok(());
+    }
+    bail!(
+        "task {path} has gate=human; `task claim` is accepted only with \
+         --approved-by <name>, naming the person who approved starting it."
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,5 +264,67 @@ mod tests {
     fn missing_status_counts_as_pending() {
         assert!(check_transition("k/s/t1", "", TaskAction::Claim).is_ok());
         assert!(check_transition("k/s/t1", "", TaskAction::Done).is_err());
+    }
+
+    fn actor(session: &Option<String>, force: bool) -> Actor<'_> {
+        Actor { session, force }
+    }
+
+    #[test]
+    fn owner_rules() {
+        let me = Some("me".to_string());
+        let nobody = None;
+        // Unowned tasks and the owner's own tasks pass.
+        assert!(!check_owner("p", None, TaskAction::Done, &actor(&me, false)).unwrap());
+        assert!(!check_owner("p", Some(""), TaskAction::Done, &actor(&me, false)).unwrap());
+        assert!(!check_owner("p", Some("me"), TaskAction::Done, &actor(&me, false)).unwrap());
+        // Claim never checks the previous owner.
+        assert!(!check_owner("p", Some("x"), TaskAction::Claim, &actor(&me, false)).unwrap());
+        // Everything else on another session's task is refused...
+        for action in TaskAction::ALL {
+            if action == TaskAction::Claim {
+                continue;
+            }
+            let err = check_owner("k/s/t1", Some("x"), action, &actor(&me, false))
+                .unwrap_err()
+                .to_string();
+            assert!(err.starts_with("task k/s/t1 already owned by x; "), "{err}");
+            assert!(check_owner("p", Some("x"), action, &actor(&nobody, false)).is_err());
+            // ...unless forced, which is reported as a takeover.
+            assert!(check_owner("p", Some("x"), action, &actor(&me, true)).unwrap());
+        }
+    }
+
+    #[test]
+    fn dependency_rules() {
+        let dep = |id: &str, status: Option<&str>| (id.to_string(), status.map(String::from));
+        assert!(check_dependencies("p", &[]).is_ok());
+        assert!(check_dependencies("p", &[dep("t1", Some("done"))]).is_ok());
+        let err = check_dependencies(
+            "k/s/t4",
+            &[
+                dep("t1", Some("done")),
+                dep("t2", Some("pending")),
+                dep("t3", Some("cancelled")),
+                dep("t9", None),
+            ],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.starts_with(
+                "task k/s/t4 cannot be claimed: dependency t2 is pending, not done; \
+                 dependency t3 is cancelled, not done; dependency t9 does not exist."
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn gate_rules() {
+        assert!(check_gate("p", None, None).is_ok());
+        assert!(check_gate("p", Some("human"), Some("josh")).is_ok());
+        assert!(check_gate("p", Some("human"), None).is_err());
+        assert!(check_gate("p", Some("human"), Some("  ")).is_err());
     }
 }

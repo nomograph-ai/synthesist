@@ -512,7 +512,10 @@ fn test_task_properties_survive_later_writes() {
     plan_to_execute(&tmp);
 
     // t1: claim, update, reset, claim again, done.
-    let t = ok_json(&tmp, &["task", "claim", "k/s", "t1"]);
+    let t = ok_json(
+        &tmp,
+        &["task", "claim", "k/s", "t1", "--approved-by", "josh"],
+    );
     assert_eq!(t["owner"], "s1");
     let t = ok_json(
         &tmp,
@@ -525,7 +528,10 @@ fn test_task_properties_survive_later_writes() {
     assert_eq!(t["status"], "pending");
     assert!(t.get("owner").is_none(), "reset must clear owner: {t}");
     assert_eq!(t["reset_reason"], "crashed");
-    ok_json(&tmp, &["task", "claim", "k/s", "t1"]);
+    ok_json(
+        &tmp,
+        &["task", "claim", "k/s", "t1", "--approved-by", "josh"],
+    );
     ok_json(&tmp, &["task", "done", "k/s", "t1"]);
     let t = ok_json(&tmp, &["task", "show", "k/s", "t1"]);
     assert_eq!(t["status"], "done");
@@ -541,7 +547,10 @@ fn test_task_properties_survive_later_writes() {
     );
 
     // t2: claim, wait, block, cancel.
-    ok_json(&tmp, &["task", "claim", "k/s", "t2"]);
+    ok_json(
+        &tmp,
+        &["task", "claim", "k/s", "t2", "--approved-by", "josh"],
+    );
     ok_json(&tmp, &["task", "wait", "k/s", "t2", "--reason", "MR !1"]);
     let t = ok_json(&tmp, &["task", "block", "k/s", "t2"]);
     assert_eq!(t["wait_reason"], "MR !1", "block dropped wait_reason");
@@ -921,5 +930,259 @@ fn test_reset_single_task_and_bulk_by_session() {
         let t = ok_json(&tmp, &["task", "show", "k/s", id]);
         assert_eq!(t["status"], "pending");
         assert!(t.get("owner").is_none());
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Claim preconditions and ownership (enforcement t6)
+// -----------------------------------------------------------------------------
+
+/// Run a command as `session` with `--force` (lifting the phase gates
+/// only) and return `(succeeded, stdout, stderr)`.
+fn forced_as(dir: &TempDir, session: &str, args: &[&str]) -> (bool, String, String) {
+    let out = synth(dir)
+        .args(["--session", session, "--force"])
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn show(dir: &TempDir, id: &str) -> serde_json::Value {
+    ok_json(dir, &["task", "show", "k/s", id])
+}
+
+#[test]
+fn test_claim_rejects_unmet_dependencies() {
+    let tmp = estate_in_plan();
+    ok_json(&tmp, &["task", "add", "k/s", "first"]);
+    ok_json(&tmp, &["task", "add", "k/s", "second"]);
+    ok_json(
+        &tmp,
+        &["task", "add", "k/s", "third", "--depends-on", "t1,t2"],
+    );
+    plan_to_execute(&tmp);
+
+    let err = err_text(&tmp, &["task", "claim", "k/s", "t3"]);
+    assert!(
+        err.contains(
+            "task k/s/t3 cannot be claimed: dependency t1 is pending, not done; \
+             dependency t2 is pending, not done."
+        ),
+        "{err}"
+    );
+    // --force lifts phase gates, not dependencies.
+    let err = err_text(&tmp, &["--force", "task", "claim", "k/s", "t3"]);
+    assert!(err.contains("dependency t1 is pending, not done"), "{err}");
+    assert_eq!(show(&tmp, "t3")["status"], "pending");
+
+    // One dependency done: only the other is named.
+    ok_json(&tmp, &["task", "claim", "k/s", "t1"]);
+    let err = err_text(&tmp, &["task", "claim", "k/s", "t3"]);
+    assert!(
+        err.contains("dependency t1 is in_progress, not done"),
+        "{err}"
+    );
+    ok_json(&tmp, &["task", "done", "k/s", "t1"]);
+    let err = err_text(&tmp, &["task", "claim", "k/s", "t3"]);
+    assert!(!err.contains("dependency t1"), "{err}");
+    assert!(err.contains("dependency t2 is pending, not done"), "{err}");
+
+    // Both done: the claim goes through.
+    ok_json(&tmp, &["task", "claim", "k/s", "t2"]);
+    ok_json(&tmp, &["task", "done", "k/s", "t2"]);
+    assert_eq!(
+        ok_json(&tmp, &["task", "claim", "k/s", "t3"])["status"],
+        "in_progress"
+    );
+}
+
+#[test]
+fn test_claim_treats_cancelled_dependency_as_unmet() {
+    let tmp = estate_in_plan();
+    ok_json(&tmp, &["task", "add", "k/s", "first"]);
+    ok_json(
+        &tmp,
+        &["task", "add", "k/s", "second", "--depends-on", "t1"],
+    );
+    ok_json(&tmp, &["task", "cancel", "k/s", "t1"]);
+    plan_to_execute(&tmp);
+    let err = err_text(&tmp, &["task", "claim", "k/s", "t2"]);
+    assert!(
+        err.contains("dependency t1 is cancelled, not done"),
+        "{err}"
+    );
+    assert!(err.contains("task update"), "names no way out: {err}");
+}
+
+#[test]
+fn test_claim_human_gate_needs_recorded_approval() {
+    let tmp = estate_in_plan();
+    ok_json(&tmp, &["task", "add", "k/s", "gated", "--gate", "human"]);
+    ok_json(&tmp, &["task", "add", "k/s", "open"]);
+    plan_to_execute(&tmp);
+
+    for args in [
+        &["task", "claim", "k/s", "t1"][..],
+        &["--force", "task", "claim", "k/s", "t1"][..],
+        &["task", "claim", "k/s", "t1", "--approved-by", " "][..],
+    ] {
+        let err = err_text(&tmp, args);
+        assert!(
+            err.contains(
+                "task k/s/t1 has gate=human; `task claim` is accepted only with --approved-by"
+            ),
+            "{args:?}: {err}"
+        );
+    }
+    assert_eq!(show(&tmp, "t1")["status"], "pending");
+
+    let claimed = ok_json(
+        &tmp,
+        &["task", "claim", "k/s", "t1", "--approved-by", "josh"],
+    );
+    assert_eq!(claimed["status"], "in_progress");
+    assert_eq!(claimed["gate_approved_by"], "josh");
+    // The approval stays on the task through completion.
+    ok_json(&tmp, &["task", "done", "k/s", "t1"]);
+    assert_eq!(show(&tmp, "t1")["gate_approved_by"], "josh");
+
+    // An ungated task needs no approval and records none.
+    let open = ok_json(
+        &tmp,
+        &["task", "claim", "k/s", "t2", "--approved-by", "josh"],
+    );
+    assert!(open.get("gate_approved_by").is_none(), "{open}");
+}
+
+/// With `--force`, another session takes the task over: the command
+/// succeeds and the task now belongs to the acting session.
+#[test]
+fn test_force_takes_over_other_sessions_task() {
+    let cases: [&[&str]; 7] = [
+        &["done"],
+        &["block"],
+        &["wait", "--reason", "r"],
+        &["cancel"],
+        &["update", "--summary", "mine now"],
+        &["acceptance", "--criterion", "c", "--verify", "true"],
+        &["reset"],
+    ];
+    for case in cases {
+        let tmp = estate_with_task_in("in_progress");
+        synth(&tmp)
+            .args(["session", "start", "s2"])
+            .assert()
+            .success();
+        assert_eq!(show(&tmp, "t1")["owner"], "s1");
+
+        let mut args = vec!["task", case[0], "k/s", "t1"];
+        args.extend_from_slice(&case[1..]);
+        let (ok, _, err) = forced_as(&tmp, "s2", &args);
+        assert!(ok, "forced takeover with {case:?} failed: {err}");
+        let after = show(&tmp, "t1");
+        if case[0] == "reset" {
+            assert!(after.get("owner").is_none(), "{after}");
+        } else {
+            assert_eq!(after["owner"], "s2", "takeover must reassign: {after}");
+        }
+    }
+}
+
+/// Without `--force`, every writing command on a task another session
+/// owns is refused, names the owner, and leaves the task untouched.
+#[test]
+fn test_other_sessions_task_needs_force() {
+    let cases: [&[&str]; 7] = [
+        &["done"],
+        &["block"],
+        &["wait", "--reason", "r"],
+        &["cancel"],
+        &["update", "--summary", "mine now"],
+        &["acceptance", "--criterion", "c", "--verify", "true"],
+        &["reset"],
+    ];
+    // One estate: s1 owns t1 and is in EXECUTE; s2 walks to the phase
+    // each command is allowed in, so only ownership can refuse it.
+    let tmp = estate_in_plan();
+    ok_json(&tmp, &["task", "add", "k/s", "work"]);
+    plan_to_execute(&tmp);
+    ok_json(&tmp, &["task", "claim", "k/s", "t1"]);
+    synth(&tmp)
+        .args(["session", "start", "s2"])
+        .assert()
+        .success();
+    let before = show(&tmp, "t1");
+
+    for case in cases {
+        let mut args = vec!["--session", "s2", "task", case[0], "k/s", "t1"];
+        args.extend_from_slice(&case[1..]);
+        let phases: &[&str] = match case[0] {
+            "update" | "acceptance" | "cancel" => &["plan"],
+            _ => &["plan", "agree", "execute"],
+        };
+        let scratch = tempfile::tempdir().unwrap();
+        copy_dir(tmp.path(), scratch.path());
+        for phase in phases {
+            synth(&scratch)
+                .args(["--session", "s2", "phase", "set", phase])
+                .assert()
+                .success();
+        }
+        let out = synth(&scratch).args(&args).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{case:?} on s1's task succeeded");
+        assert!(
+            err.contains(&format!(
+                "task k/s/t1 already owned by s1; `task {}` is accepted only from the owning session",
+                case[0]
+            )),
+            "{case:?}: {err}"
+        );
+        assert!(err.contains("--force"), "{err}");
+        let after: serde_json::Value = serde_json::from_slice(
+            &synth(&scratch)
+                .args(["task", "show", "k/s", "t1"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        assert_eq!(after, before, "{case:?} changed the task");
+    }
+}
+
+/// The owner's own commands, and commands on a task nobody owns, are
+/// not affected by the ownership rule.
+#[test]
+fn test_owner_and_unowned_tasks_are_unaffected() {
+    let tmp = estate_with_task_in("in_progress");
+    synth(&tmp)
+        .args(["session", "start", "s2"])
+        .assert()
+        .success();
+    ok_json(&tmp, &["--force", "task", "block", "k/s", "t1"]);
+    ok_json(&tmp, &["--force", "task", "reset", "k/s", "t1"]);
+    assert!(show(&tmp, "t1").get("owner").is_none());
+    // Unowned after reset: another session may claim it.
+    let (ok, out, err) = forced_as(&tmp, "s2", &["task", "claim", "k/s", "t1"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("\"owner\":\"s2\""), "{out}");
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            std::fs::create_dir_all(&target).unwrap();
+            copy_dir(&entry.path(), &target);
+        } else if entry.file_name() != "_view.gamma" {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
     }
 }

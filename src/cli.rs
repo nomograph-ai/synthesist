@@ -426,11 +426,16 @@ pub enum TaskCmd {
         depends_on: Option<Vec<String>>,
     },
     /// Claim a task: pending -> in_progress. Sets owner to session ID.
+    /// Refused while any dependency is not done.
     Claim {
         /// Path in tree/spec format.
         tree_spec: String,
         /// Task ID.
         task_id: String,
+        /// Name of the person who approved starting this task. Required
+        /// for a task with gate=human, and recorded on the claim.
+        #[arg(long, value_name = "NAME")]
+        approved_by: Option<String>,
     },
     /// Complete a task: in_progress -> done. Runs acceptance criteria if any.
     Done {

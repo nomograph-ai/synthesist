@@ -148,6 +148,11 @@ synthesist:TaskShape a sh:NodeShape ;
         sh:datatype xsd:string ;
     ] ;
     sh:property [
+        sh:path synthesist:gate_approved_by ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string ;
+    ] ;
+    sh:property [
         sh:path synthesist:depends_on ;
         sh:nodeKind sh:Literal ;
     ] ;

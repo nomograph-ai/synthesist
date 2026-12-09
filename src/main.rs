@@ -232,7 +232,13 @@ fn run(cli: cli::Cli) -> anyhow::Result<()> {
         cli::Command::Migrate { cmd } => cmd_migrate::run(cmd),
         cli::Command::Tree { cmd } => cmd_tree::run(cmd, &cli.session),
         cli::Command::Spec { cmd } => cmd_spec::run(cmd, &cli.session),
-        cli::Command::Task { cmd } => cmd_task::run(cmd, &cli.session),
+        cli::Command::Task { cmd } => cmd_task::run(
+            cmd,
+            &task_rules::Actor {
+                session: &cli.session,
+                force: cli.force,
+            },
+        ),
         cli::Command::Discovery { cmd } => cmd_discovery::run(cmd, &cli.session),
         cli::Command::Campaign { cmd } => cmd_campaign::run(cmd, &cli.session),
         cli::Command::Session { cmd } => cmd_session::run(cmd, &cli.session),

@@ -32,6 +32,7 @@ pub fn validate(props: &Value) -> SchemaResult<()> {
     req_str(map, "summary", TYPE_NAME)?;
     opt_str(map, "description", TYPE_NAME)?;
     opt_str(map, "owner", TYPE_NAME)?;
+    opt_str(map, "gate_approved_by", TYPE_NAME)?;
     let status = req_str(map, "status", TYPE_NAME)?;
     check_enum(status, STATUSES, TYPE_NAME, "status")?;
     if let Some(gate) = opt_str(map, "gate", TYPE_NAME)? {

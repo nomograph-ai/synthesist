@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::cli::TaskCmd;
 use crate::store::{SynthStore, bare_props, json_out, parse_tree_spec};
 use crate::task_read::{find_task, live_tasks};
-use crate::task_rules::{self, TaskAction};
+use crate::task_rules::{self, Actor, TaskAction};
 use crate::wire_format as wf;
 
 /// Load the live head of a task and check that `action` may act on it
@@ -24,15 +24,22 @@ fn load_for(
     spec: &str,
     task_id: &str,
     action: TaskAction,
+    actor: &Actor<'_>,
 ) -> Result<(String, Value)> {
-    let (prior_id, props) = find_task(store, tree, spec, task_id)?.with_context(|| {
+    let (prior_id, mut props) = find_task(store, tree, spec, task_id)?.with_context(|| {
         format!(
             "task {tree}/{spec}/{task_id} not found; \
              list tasks with `synthesist task list {tree}/{spec}`"
         )
     })?;
     let status = props.get("status").and_then(|v| v.as_str()).unwrap_or("");
-    task_rules::check_transition(&format!("{tree}/{spec}/{task_id}"), status, action)?;
+    let path = format!("{tree}/{spec}/{task_id}");
+    task_rules::check_transition(&path, status, action)?;
+    let owner = props.get("owner").and_then(|v| v.as_str());
+    if task_rules::check_owner(&path, owner, action, actor)? {
+        // Forced takeover: the task now belongs to the acting session.
+        props["owner"] = json!(actor.session_id().unwrap_or_default());
+    }
     Ok((prior_id, props))
 }
 
@@ -43,7 +50,7 @@ fn apply_status(props: &mut Value, action: TaskAction) {
     }
 }
 
-pub fn run(cmd: &TaskCmd, session: &Option<String>) -> Result<()> {
+pub fn run(cmd: &TaskCmd, actor: &Actor<'_>) -> Result<()> {
     match cmd {
         TaskCmd::Add {
             tree_spec,
@@ -64,7 +71,7 @@ pub fn run(cmd: &TaskCmd, session: &Option<String>) -> Result<()> {
                 gate.as_deref(),
                 files,
                 description.as_deref(),
-                session,
+                actor,
             )
         }
         TaskCmd::List {
@@ -96,12 +103,16 @@ pub fn run(cmd: &TaskCmd, session: &Option<String>) -> Result<()> {
                 description.as_deref(),
                 files.as_deref(),
                 depends_on.as_deref(),
-                session,
+                actor,
             )
         }
-        TaskCmd::Claim { tree_spec, task_id } => {
+        TaskCmd::Claim {
+            tree_spec,
+            task_id,
+            approved_by,
+        } => {
             let (tree, spec) = parse_tree_spec(tree_spec)?;
-            cmd_task_claim(&tree, &spec, task_id, session)
+            cmd_task_claim(&tree, &spec, task_id, approved_by.as_deref(), actor)
         }
         TaskCmd::Done {
             tree_spec,
@@ -109,7 +120,7 @@ pub fn run(cmd: &TaskCmd, session: &Option<String>) -> Result<()> {
             skip_verify,
         } => {
             let (tree, spec) = parse_tree_spec(tree_spec)?;
-            cmd_task_done(&tree, &spec, task_id, *skip_verify, session)
+            cmd_task_done(&tree, &spec, task_id, *skip_verify, actor)
         }
         TaskCmd::Reset {
             tree_spec,
@@ -121,11 +132,11 @@ pub fn run(cmd: &TaskCmd, session: &Option<String>) -> Result<()> {
             task_id.as_deref(),
             bulk_session.as_deref(),
             reason.as_deref(),
-            session,
+            actor,
         ),
         TaskCmd::Block { tree_spec, task_id } => {
             let (tree, spec) = parse_tree_spec(tree_spec)?;
-            cmd_task_status_transition(&tree, &spec, task_id, TaskAction::Block, None, session)
+            cmd_task_status_transition(&tree, &spec, task_id, TaskAction::Block, None, actor)
         }
         TaskCmd::Wait {
             tree_spec,
@@ -139,7 +150,7 @@ pub fn run(cmd: &TaskCmd, session: &Option<String>) -> Result<()> {
                 task_id,
                 TaskAction::Wait,
                 Some(("wait_reason", reason.as_str())),
-                session,
+                actor,
             )
         }
         TaskCmd::Cancel {
@@ -155,7 +166,7 @@ pub fn run(cmd: &TaskCmd, session: &Option<String>) -> Result<()> {
                 task_id,
                 TaskAction::Cancel,
                 reason_pair,
-                session,
+                actor,
             )
         }
         TaskCmd::Ready { tree_spec } => {
@@ -169,7 +180,7 @@ pub fn run(cmd: &TaskCmd, session: &Option<String>) -> Result<()> {
             verify,
         } => {
             let (tree, spec) = parse_tree_spec(tree_spec)?;
-            cmd_task_acceptance(&tree, &spec, task_id, criterion, verify, session)
+            cmd_task_acceptance(&tree, &spec, task_id, criterion, verify, actor)
         }
     }
 }
@@ -184,9 +195,9 @@ fn cmd_task_add(
     gate: Option<&str>,
     files: &[String],
     description: Option<&str>,
-    session: &Option<String>,
+    actor: &Actor<'_>,
 ) -> Result<()> {
-    let mut store = SynthStore::discover_for(session)?;
+    let mut store = SynthStore::discover_for(actor.session)?;
     crate::parents::require_spec(&store, tree, spec)?;
     let existing = live_tasks(&store, tree, spec)?;
     let task_id = match id {
@@ -257,11 +268,46 @@ fn cmd_task_show(tree: &str, spec: &str, task_id: &str) -> Result<()> {
     }
 }
 
-fn cmd_task_claim(tree: &str, spec: &str, task_id: &str, session: &Option<String>) -> Result<()> {
-    let mut store = SynthStore::discover_for(session)?;
-    let (prior_id, mut props) = load_for(&store, tree, spec, task_id, TaskAction::Claim)?;
+fn cmd_task_claim(
+    tree: &str,
+    spec: &str,
+    task_id: &str,
+    approved_by: Option<&str>,
+    actor: &Actor<'_>,
+) -> Result<()> {
+    let mut store = SynthStore::discover_for(actor.session)?;
+    let (prior_id, mut props) = load_for(&store, tree, spec, task_id, TaskAction::Claim, actor)?;
+    let path = format!("{tree}/{spec}/{task_id}");
+
+    let statuses: HashMap<String, String> = live_tasks(&store, tree, spec)?
+        .into_iter()
+        .filter_map(|(_, p)| {
+            let id = p.get("id").and_then(|v| v.as_str())?.to_string();
+            let status = p.get("status").and_then(|v| v.as_str())?.to_string();
+            Some((id, status))
+        })
+        .collect();
+    let deps: Vec<(String, Option<String>)> = props
+        .get("depends_on")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|id| (id.to_string(), statuses.get(id).cloned()))
+        .collect();
+    task_rules::check_dependencies(&path, &deps)?;
+
+    let gate = props.get("gate").and_then(|v| v.as_str());
+    task_rules::check_gate(&path, gate, approved_by)?;
+    if gate.is_some()
+        && let Some(name) = approved_by
+    {
+        props["gate_approved_by"] = json!(name.trim());
+    }
+
     apply_status(&mut props, TaskAction::Claim);
-    let owner = session
+    let owner = actor
+        .session
         .clone()
         .unwrap_or_else(|| std::env::var("USER").unwrap_or_else(|_| "unknown".into()));
     props["owner"] = json!(owner);
@@ -274,10 +320,10 @@ fn cmd_task_done(
     spec: &str,
     task_id: &str,
     skip_verify: bool,
-    session: &Option<String>,
+    actor: &Actor<'_>,
 ) -> Result<()> {
-    let mut store = SynthStore::discover_for(session)?;
-    let (prior_id, mut props) = load_for(&store, tree, spec, task_id, TaskAction::Done)?;
+    let mut store = SynthStore::discover_for(actor.session)?;
+    let (prior_id, mut props) = load_for(&store, tree, spec, task_id, TaskAction::Done, actor)?;
     if !skip_verify
         && let Some(acceptance) = props.get("acceptance").and_then(|v| v.as_array()).cloned()
     {
@@ -313,10 +359,10 @@ fn cmd_task_status_transition(
     task_id: &str,
     action: TaskAction,
     extra_field: Option<(&str, &str)>,
-    session: &Option<String>,
+    actor: &Actor<'_>,
 ) -> Result<()> {
-    let mut store = SynthStore::discover_for(session)?;
-    let (prior_id, mut props) = load_for(&store, tree, spec, task_id, action)?;
+    let mut store = SynthStore::discover_for(actor.session)?;
+    let (prior_id, mut props) = load_for(&store, tree, spec, task_id, action, actor)?;
     apply_status(&mut props, action);
     if let Some((k, v)) = extra_field {
         props[k] = json!(v);
@@ -436,26 +482,11 @@ fn cmd_task_update(
     description: Option<&str>,
     files: Option<&[String]>,
     depends_on: Option<&[String]>,
-    session: &Option<String>,
+    actor: &Actor<'_>,
 ) -> Result<()> {
-    let mut store = SynthStore::discover_for(session)?;
+    let mut store = SynthStore::discover_for(actor.session)?;
     let live = live_tasks(&store, tree, spec)?;
-    let (prior_id, mut props) = live
-        .iter()
-        .find(|(_, p)| p.get("id").and_then(|v| v.as_str()) == Some(task_id))
-        .cloned()
-        .with_context(|| {
-            format!(
-                "task {tree}/{spec}/{task_id} not found; \
-                 list tasks with `synthesist task list {tree}/{spec}`"
-            )
-        })?;
-    let status = props.get("status").and_then(|v| v.as_str()).unwrap_or("");
-    task_rules::check_transition(
-        &format!("{tree}/{spec}/{task_id}"),
-        status,
-        TaskAction::Update,
-    )?;
+    let (prior_id, mut props) = load_for(&store, tree, spec, task_id, TaskAction::Update, actor)?;
 
     let mut warnings: Vec<String> = Vec::new();
 
@@ -602,9 +633,9 @@ fn cmd_task_reset(
     task_id: Option<&str>,
     bulk_session: Option<&str>,
     reason: Option<&str>,
-    session: &Option<String>,
+    actor: &Actor<'_>,
 ) -> Result<()> {
-    let mut store = SynthStore::discover_for(session)?;
+    let mut store = SynthStore::discover_for(actor.session)?;
 
     // The global `--session` and this subcommand's `--session` are one
     // clap value, so `bulk_session` is set on every attributed call.
@@ -634,7 +665,7 @@ fn cmd_task_reset(
 
         let mut reset: Vec<Value> = Vec::new();
         for (t, s, i) in targets {
-            let (prior_id, mut props) = load_for(&store, &t, &s, &i, TaskAction::Reset)?;
+            let (prior_id, mut props) = load_for(&store, &t, &s, &i, TaskAction::Reset, actor)?;
             apply_status(&mut props, TaskAction::Reset);
             if let Some(map) = props.as_object_mut() {
                 map.remove("owner");
@@ -661,7 +692,7 @@ fn cmd_task_reset(
         )
     })?;
     let (tree, spec) = parse_tree_spec(tree_spec)?;
-    let (prior_id, mut props) = load_for(&store, &tree, &spec, task_id, TaskAction::Reset)?;
+    let (prior_id, mut props) = load_for(&store, &tree, &spec, task_id, TaskAction::Reset, actor)?;
     apply_status(&mut props, TaskAction::Reset);
     if let Some(map) = props.as_object_mut() {
         map.remove("owner");
@@ -684,7 +715,7 @@ fn cmd_task_acceptance(
     task_id: &str,
     criterion: &str,
     verify: &str,
-    session: &Option<String>,
+    actor: &Actor<'_>,
 ) -> Result<()> {
     if criterion.is_empty() {
         bail!("--criterion must be non-empty");
@@ -693,8 +724,9 @@ fn cmd_task_acceptance(
         bail!("--verify must be non-empty");
     }
 
-    let mut store = SynthStore::discover_for(session)?;
-    let (prior_id, mut props) = load_for(&store, tree, spec, task_id, TaskAction::Acceptance)?;
+    let mut store = SynthStore::discover_for(actor.session)?;
+    let (prior_id, mut props) =
+        load_for(&store, tree, spec, task_id, TaskAction::Acceptance, actor)?;
 
     let mut acceptance = props
         .get("acceptance")
