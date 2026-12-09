@@ -58,13 +58,46 @@ apply to new writes only: estates written by 3.0.0 stay readable, and
 - **Per-phase writes.** `task done` is accepted only in EXECUTE (was also
   REFLECT and REPLAN). `task update` and `task acceptance` are accepted
   only in PLAN and REPLAN (were also EXECUTE and REFLECT), because they
-  change the agreed plan. Escape hatch: `--force`.
+  change the agreed plan. `task add` and `task cancel` are likewise
+  accepted only in PLAN and REPLAN (were also REFLECT): REFLECT can return
+  straight to EXECUTE, so a plan change made there skipped AGREE. Escape
+  hatch: `--force`.
 - **Parents must exist.** `spec add`, `task add`, `discovery add`,
   `outcome add` and `campaign add` are refused when the tree does not
   exist or is closed, or the spec does not exist. `campaign add --backlog`
   needs only an open tree. Escape hatch: none; create the parent first.
   An estate whose claims sit under a tree with no Tree claim must run
   `tree add` once before its next add.
+- **Sessions must be started and open.** Every attributed write is
+  refused unless its session was started with `session start` and has not
+  been closed. 3.0.0 accepted any string as `--session`, including one
+  never started, one already closed, and the empty string. A session
+  belongs to the user who started it (its asserter is
+  `user:local:<user>:<id>`), so another user reusing the id must start it
+  too. `session start` is refused for an id the same user already has
+  open, and `session close` is refused while the session owns in-progress
+  tasks. Reads need no session. Escape hatch: none; run `session start`.
+  A closed session can be started again.
+- **A name is added once.** `tree add` for an existing tree name and
+  `spec add` for an existing spec are refused; 3.0.0 appended a second
+  live head. A closed tree keeps its name and cannot be re-added, so
+  closing a tree is now permanent. Escape hatch: none; use `spec update`,
+  or another name.
+- **Dependencies are validated when written.** `task add --depends-on`
+  and `task update --depends-on` refuse an id that does not exist in the
+  spec, the task's own id, and any edge that would close a cycle (the
+  loop is printed). 3.0.0 checked this on `update` only. Escape hatch:
+  none.
+- **Links must resolve.** `outcome add --linked-spec` must name another
+  existing spec (`<tree>/<id>`; a bare id means the same tree). Each
+  `campaign add --blocked-by` id must be an existing spec or campaign
+  entry of the same tree. Escape hatch: none; create the target first.
+- **Resetting another session's tasks is a takeover.** `task reset
+  --owned-by <session>` replaces the subcommand's own `--session` flag,
+  which collided with the global one, so recovery claims were written
+  as, and phase-gated on, the dead session. The reset is now recorded
+  under the caller. Escape hatch: `--force`, required when the tasks
+  belong to another session.
 
 ### Fixed
 
@@ -77,7 +110,7 @@ apply to new writes only: estates written by 3.0.0 stay readable, and
   again.
 - `task reset <tree/spec> <id>` was unreachable and returned
   `{"reset":[]}`; it now resets that task. A bare `task reset` still
-  resets every in-progress task the session owns.
+  resets every in-progress task the calling session owns.
 - `plan-at-risk` flagged every plan as soon as work started, once per
   earlier spec version. It now compares the plan fields (summary,
   description, depends_on, files, gate, acceptance) of each pinned task
@@ -95,16 +128,19 @@ apply to new writes only: estates written by 3.0.0 stay readable, and
 
 ### Added
 
-- `task claim --approved-by <name>` and `task done --verify-timeout
-  <seconds>`.
+- `task claim --approved-by <name>`, `task done --verify-timeout
+  <seconds>` and `task reset --owned-by <session>`.
 - `task show` and `task list` print `owner`, `acceptance`, `wait_reason`,
   `failure_note`, `reset_reason`, `gate_approved_by` and
   `verify_skipped`; `spec show` prints `agree_snapshot`.
+- Task properties `gate_approved_by` and `verify_skipped`, both declared
+  in the SHACL document.
 - `task done` prints a `verification` array with the result of each
   criterion.
 - `synthesist check` warnings for history the current rules would refuse:
-  `illegal_transition`, `done_with_unmet_dependencies`, `orphan_tree` and
-  `orphan_spec`. They do not fail the check.
+  `illegal_transition`, `done_with_unmet_dependencies`, `dependency_cycle`,
+  `orphan_tree`, `orphan_spec`, `duplicate_head`, `unstarted_session` and
+  `dangling_link`. They do not fail the check.
 
 ### Changed
 
@@ -116,6 +152,10 @@ apply to new writes only: estates written by 3.0.0 stay readable, and
   matched the old strings (`status is ...; cannot claim (must be
   pending)`, `no writes allowed in REPORT phase`, `acceptance check
   failed: ...`) must be updated.
+- Bulk `task reset` output is `{reset, owned_by, reset_by}`; the `session`
+  key is gone, and each reset task carries `previous_owner`.
+- `task reset --session <id>` no longer selects whose tasks to reset. It
+  is now only the global flag: it runs the reset as that session.
 
 ## [3.0.1] - 2026-12-09
 
