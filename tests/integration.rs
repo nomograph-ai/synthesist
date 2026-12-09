@@ -397,3 +397,747 @@ fn test_session_close_hides_from_list() {
     let out = String::from_utf8(listed).unwrap();
     assert!(out.contains("\"sessions\":[]"), "after close: {out}");
 }
+
+// -----------------------------------------------------------------------------
+// graph: read-only estate projection (synthesist.graph/1)
+// -----------------------------------------------------------------------------
+
+mod graph {
+    use super::*;
+    use serde_json::{Value, json};
+    use std::path::Path;
+
+    /// Run `synthesist --data-dir <dir> graph <args>` and parse stdout.
+    fn graph_json(dir: &Path, args: &[&str]) -> Value {
+        let out = graph_cmd(dir, args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        serde_json::from_slice(&out).expect("graph stdout is JSON")
+    }
+
+    fn graph_cmd(dir: &Path, args: &[&str]) -> Command {
+        let mut cmd = Command::cargo_bin("synthesist").unwrap();
+        cmd.current_dir(dir)
+            .env("SYNTHESIST_OFFLINE", "1")
+            .env_remove("SYNTHESIST_DIR")
+            .env_remove("SYNTHESIST_SESSION")
+            .env_remove("SYNTHESIST_MANIFEST")
+            .arg("--data-dir")
+            .arg(dir)
+            .arg("graph")
+            .args(args);
+        cmd
+    }
+
+    /// A JSON-LD claim line as the write path would produce it.
+    fn claim(id: &str, ty: &str, at: &str, props: Value, sup: Option<&str>) -> Value {
+        let mut d = json!({
+            "@id": format!("synthesist:claim/{id}"),
+            "@type": format!("synthesist:{ty}"),
+            "prov:generatedAtTime": at,
+            "prov:wasAttributedTo": "asserter:user:local:test",
+        });
+        for (k, v) in props.as_object().unwrap() {
+            d[format!("synthesist:{k}")] = v.clone();
+        }
+        if let Some(s) = sup {
+            d["synthesist:supersedes"] = json!(format!("synthesist:claim/{s}"));
+        }
+        d
+    }
+
+    fn tree(id: &str, name: &str) -> Value {
+        claim(
+            id,
+            "Tree",
+            "2026-01-01T00:00:00.000Z",
+            json!({"name": name, "description": format!("{name} tree")}),
+            None,
+        )
+    }
+
+    fn spec(id: &str, tree: &str, spec: &str, status: &str) -> Value {
+        claim(
+            id,
+            "Spec",
+            "2026-01-01T00:00:01.000Z",
+            json!({"tree": tree, "id": spec, "goal": format!("goal of {spec}"), "status": status, "topics": [spec]}),
+            None,
+        )
+    }
+
+    fn task(id: &str, tree: &str, spec: &str, tid: &str, status: &str, deps: &[&str]) -> Value {
+        claim(
+            id,
+            "Task",
+            "2026-01-01T00:00:02.000Z",
+            json!({"tree": tree, "spec": spec, "id": tid, "summary": format!("do {tid}"),
+                   "status": status, "dependsOn": deps, "files": []}),
+            None,
+        )
+    }
+
+    /// Write raw log lines (one asserter) into `<dir>/claims/`.
+    fn write_log(dir: &Path, asserter: &str, docs: &[Value]) {
+        let d = dir.join("claims").join(asserter);
+        std::fs::create_dir_all(&d).unwrap();
+        let body: String = docs.iter().map(|v| format!("{v}\n")).collect();
+        std::fs::write(d.join("log.jsonl"), body).unwrap();
+    }
+
+    fn node<'a>(doc: &'a Value, id: &str) -> &'a Value {
+        doc["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == id)
+            .unwrap_or_else(|| panic!("node {id} missing in {doc}"))
+    }
+
+    fn node_ids(doc: &Value) -> Vec<String> {
+        doc["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn edges(doc: &Value, kind: &str) -> Vec<(String, String)> {
+        doc["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == kind)
+            .map(|e| {
+                (
+                    e["source"].as_str().unwrap().to_string(),
+                    e["target"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    fn e(s: &str, t: &str) -> (String, String) {
+        (s.to_string(), t.to_string())
+    }
+
+    /// tree `p`, spec `p/s` with t1 done, t2 pending<-t1, t3 pending<-t2
+    /// (human gate), t4 cancelled, t10 pending; spec `p/old` draft.
+    fn standard(dir: &Path) {
+        let mut t3 = task("c3", "p", "s", "t3", "pending", &["t2"]);
+        t3["synthesist:gate"] = json!("human");
+        t3["synthesist:description"] = json!("Wire the OAuth callback");
+        write_log(
+            dir,
+            "user-local-test",
+            &[
+                tree("a1", "p"),
+                spec("b1", "p", "s", "active"),
+                spec("b2", "p", "old", "draft"),
+                task("c1", "p", "s", "t1", "done", &[]),
+                task("c2", "p", "s", "t2", "pending", &["t1"]),
+                t3,
+                task("c4", "p", "s", "t4", "cancelled", &[]),
+                task("c10", "p", "s", "t10", "pending", &[]),
+                task("c11", "p", "old", "t1", "pending", &[]),
+            ],
+        );
+    }
+
+    #[test]
+    fn empty_estate_is_a_valid_document() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("claims")).unwrap();
+        let doc = graph_json(tmp.path(), &[]);
+        assert_eq!(doc["schema"], "synthesist.graph/1");
+        assert_eq!(doc["counts"]["nodes"], 0);
+        assert_eq!(doc["nodes"], json!([]));
+        assert_eq!(doc["edges"], json!([]));
+        assert_eq!(doc["estate"]["claims"], 0);
+        assert_eq!(doc["edge_kinds"]["depends_on"], "prerequisite->dependent");
+        assert!(doc["generated_at"].as_str().unwrap().ends_with('Z'));
+    }
+
+    #[test]
+    fn no_estate_fails_without_creating_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cmd = Command::cargo_bin("synthesist").unwrap();
+        cmd.current_dir(tmp.path())
+            .env("SYNTHESIST_OFFLINE", "1")
+            .env_remove("SYNTHESIST_DIR")
+            .env_remove("SYNTHESIST_SESSION")
+            .arg("graph")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("no synthesist estate found"));
+        assert!(!tmp.path().join("claims").exists(), "graph must not init");
+    }
+
+    #[test]
+    fn cli_built_estate_projects_live_heads_without_session_or_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = |args: &[&str]| {
+            synth(&tmp)
+                .args(["--session", "s1"])
+                .args(args)
+                .assert()
+                .success();
+        };
+        synth(&tmp).args(["init"]).assert().success();
+        synth(&tmp)
+            .args(["session", "start", "s1"])
+            .assert()
+            .success();
+        s(&["phase", "set", "plan"]);
+        s(&["tree", "add", "web", "--description", "the web"]);
+        s(&["spec", "add", "web/login", "--goal", "Ship login"]);
+        s(&["task", "add", "web/login", "first", "--id", "t1"]);
+        s(&[
+            "task",
+            "add",
+            "web/login",
+            "second",
+            "--id",
+            "t2",
+            "--depends-on",
+            "t1",
+        ]);
+        s(&[
+            "task",
+            "add",
+            "web/login",
+            "gated",
+            "--id",
+            "t3",
+            "--depends-on",
+            "t2",
+            "--gate",
+            "human",
+        ]);
+
+        // Works in PLAN without a session.
+        let doc = graph_json(tmp.path(), &[]);
+        assert_eq!(node(&doc, "task:web/login/t1")["ready"], true);
+        assert_eq!(node(&doc, "task:web/login/t2")["ready"], false);
+        let plan_iri = node(&doc, "task:web/login/t1")["claim_iri"].clone();
+
+        s(&["phase", "set", "agree"]);
+        s(&["phase", "set", "execute"]);
+        s(&["task", "claim", "web/login", "t1"]);
+        let claimed = graph_json(tmp.path(), &[]);
+        let t1 = node(&claimed, "task:web/login/t1");
+        assert_eq!(t1["status"], "in_progress");
+        assert_eq!(t1["owner"], "s1");
+        s(&["task", "done", "web/login", "t1"]);
+
+        // Delete the index, then make sure graph does not recreate it.
+        let gamma = tmp.path().join("claims").join("_view.gamma");
+        let _ = std::fs::remove_file(&gamma);
+        let _ = std::fs::remove_dir_all(&gamma);
+        let doc = graph_json(tmp.path(), &[]);
+        assert!(!gamma.exists(), "graph must not create the gamma index");
+
+        let t1 = node(&doc, "task:web/login/t1");
+        assert_eq!(t1["status"], "done");
+        assert_ne!(t1["claim_iri"], plan_iri, "claim_iri is the live head");
+        assert!(t1.get("conflict").is_none(), "superseded claims excluded");
+        assert_eq!(node(&doc, "task:web/login/t2")["ready"], true);
+        let t3 = node(&doc, "task:web/login/t3");
+        assert_eq!(t3["gated"], true);
+        assert_eq!(t3["gate"], "human");
+        assert_eq!(t3["blocked_by"], json!(["task:web/login/t2"]));
+        assert_eq!(doc["counts"]["by_kind"]["task"], 3);
+        assert_eq!(
+            edges(&doc, "depends_on"),
+            vec![
+                e("task:web/login/t1", "task:web/login/t2"),
+                e("task:web/login/t2", "task:web/login/t3")
+            ]
+        );
+    }
+
+    #[test]
+    fn structure_order_rollup_and_dependency_direction() {
+        let tmp = tempfile::tempdir().unwrap();
+        standard(tmp.path());
+        let doc = graph_json(tmp.path(), &[]);
+        assert_eq!(
+            node_ids(&doc),
+            vec![
+                "tree:p",
+                "spec:p/old",
+                "spec:p/s",
+                "task:p/old/t1",
+                "task:p/s/t1",
+                "task:p/s/t2",
+                "task:p/s/t3",
+                "task:p/s/t4",
+                "task:p/s/t10",
+            ]
+        );
+        assert!(edges(&doc, "depends_on").contains(&e("task:p/s/t1", "task:p/s/t2")));
+        assert!(edges(&doc, "contains").contains(&e("tree:p", "spec:p/s")));
+        assert!(edges(&doc, "contains").contains(&e("spec:p/s", "task:p/s/t10")));
+
+        let s = node(&doc, "spec:p/s");
+        assert_eq!(s["parent"], "tree:p");
+        assert_eq!(s["effective_state"], "active");
+        assert_eq!(s["outcome"], Value::Null);
+        assert_eq!(
+            s["rollup"],
+            json!({"total": 5, "by_status": {"cancelled": 1, "done": 1, "pending": 3},
+                   "ready": 2, "gated": 1, "done_ratio": 0.25})
+        );
+        assert_eq!(node(&doc, "tree:p")["rollup"]["total"], 6);
+        assert_eq!(node(&doc, "tree:p")["status"], "active");
+        let t3 = node(&doc, "task:p/s/t3");
+        assert_eq!(t3["ready"], false);
+        assert_eq!(t3["gated"], true);
+        assert_eq!(t3["parent"], "spec:p/s");
+        assert_eq!(t3["label"], "do t3");
+        assert!(t3.get("detail").is_none());
+        assert!(t3.get("match").is_none());
+    }
+
+    #[test]
+    fn each_filter_alone_and_combined() {
+        let tmp = tempfile::tempdir().unwrap();
+        standard(tmp.path());
+        let dir = tmp.path();
+        let ids = |args: &[&str]| node_ids(&graph_json(dir, args));
+
+        assert_eq!(
+            ids(&["--spec", "p/old"]),
+            vec!["tree:p", "spec:p/old", "task:p/old/t1"]
+        );
+        assert_eq!(ids(&["--tree", "nope"]), Vec::<String>::new());
+        assert_eq!(
+            ids(&["--spec-status", "draft"]),
+            vec!["tree:p", "spec:p/old", "task:p/old/t1"]
+        );
+        assert_eq!(
+            ids(&["--ready", "--no-ghosts"]),
+            vec![
+                "tree:p",
+                "spec:p/old",
+                "spec:p/s",
+                "task:p/old/t1",
+                "task:p/s/t2",
+                "task:p/s/t10"
+            ]
+        );
+        assert_eq!(
+            ids(&["--gated", "--no-ghosts"]),
+            vec!["tree:p", "spec:p/s", "task:p/s/t3"]
+        );
+        assert_eq!(
+            ids(&["--task-status", "done,cancelled", "--no-ghosts"]),
+            vec!["tree:p", "spec:p/s", "task:p/s/t1", "task:p/s/t4"]
+        );
+        // Combined: AND.
+        assert_eq!(
+            ids(&["--spec-status", "active", "--ready", "--no-ghosts"]),
+            vec!["tree:p", "spec:p/s", "task:p/s/t2", "task:p/s/t10"]
+        );
+        let doc = graph_json(dir, &["--tree", "p", "--ready", "--spec", "p/s"]);
+        assert_eq!(doc["filters"]["tree"], json!(["p"]));
+        assert_eq!(doc["filters"]["ready"], true);
+        assert_eq!(doc["filters"]["search"], Value::Null);
+        assert_eq!(doc["filters"]["task_status"], json!([]));
+    }
+
+    #[test]
+    fn ghosts_one_hop_and_rollup_unaffected_by_filters() {
+        let tmp = tempfile::tempdir().unwrap();
+        standard(tmp.path());
+        let doc = graph_json(tmp.path(), &["--spec", "p/s", "--ready"]);
+        // t2 is ready; t1 (its prerequisite) and t3 (its dependent) are ghosts.
+        let t1 = node(&doc, "task:p/s/t1");
+        assert_eq!(t1["ghost"], "filtered");
+        assert_eq!(t1["status"], "done");
+        assert_eq!(node(&doc, "task:p/s/t3")["ghost"], "filtered");
+        assert_eq!(doc["counts"]["ghosts"], 2);
+        assert!(edges(&doc, "depends_on").contains(&e("task:p/s/t2", "task:p/s/t3")));
+        // Full-task-set rollup despite the filter.
+        assert_eq!(node(&doc, "spec:p/s")["rollup"]["total"], 5);
+
+        let no = graph_json(tmp.path(), &["--spec", "p/s", "--ready", "--no-ghosts"]);
+        assert_eq!(no["counts"]["ghosts"], 0);
+        assert!(edges(&no, "depends_on").is_empty());
+        assert_eq!(node(&no, "spec:p/s")["rollup"]["total"], 5);
+    }
+
+    #[test]
+    fn invalid_status_values_name_accepted_values() {
+        let tmp = tempfile::tempdir().unwrap();
+        standard(tmp.path());
+        graph_cmd(tmp.path(), &["--task-status", "pending,shipped"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("shipped"))
+            .stderr(predicate::str::contains("in_progress"));
+        graph_cmd(tmp.path(), &["--spec-status", "completed"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("draft, active, done, superseded"));
+        graph_cmd(tmp.path(), &["--spec", "nospec"])
+            .assert()
+            .failure();
+    }
+
+    #[test]
+    fn search_highlight_filter_and_discoveries() {
+        let tmp = tempfile::tempdir().unwrap();
+        standard(tmp.path());
+        write_log(
+            tmp.path(),
+            "user-local-other",
+            &[claim(
+                "d1",
+                "Discovery",
+                "2026-01-02T00:00:00.000Z",
+                json!({"tree": "p", "spec": "old", "id": "d-1", "date": "2026-01-02",
+                       "finding": "The oauth token expires early", "impact": "logins fail"}),
+                None,
+            )],
+        );
+        let dir = tmp.path();
+
+        let hl = graph_json(dir, &["--search", "OAUTH"]);
+        assert_eq!(hl["counts"]["nodes"], 9, "highlight keeps every node");
+        assert_eq!(
+            node(&hl, "task:p/s/t3")["match"],
+            json!({"matched": true, "fields": ["description"]})
+        );
+        assert_eq!(node(&hl, "task:p/s/t1")["match"]["matched"], false);
+        // Discoveries are not searched unless included.
+        assert_eq!(node(&hl, "spec:p/old")["match"]["matched"], false);
+
+        let f = graph_json(
+            dir,
+            &[
+                "--search",
+                "oauth",
+                "--search-mode",
+                "filter",
+                "--no-ghosts",
+            ],
+        );
+        assert_eq!(node_ids(&f), vec!["tree:p", "spec:p/s", "task:p/s/t3"]);
+        assert_eq!(
+            node(&f, "spec:p/s")["match"]["matched"],
+            false,
+            "ancestor kept, not matched"
+        );
+
+        let fg = graph_json(dir, &["--search", "oauth", "--search-mode", "filter"]);
+        assert_eq!(node(&fg, "task:p/s/t2")["ghost"], "filtered");
+        assert!(node(&fg, "task:p/s/t2").get("match").is_none());
+
+        let d = graph_json(
+            dir,
+            &[
+                "--search",
+                "oauth",
+                "--search-mode",
+                "filter",
+                "--include",
+                "discoveries",
+                "--no-ghosts",
+            ],
+        );
+        assert_eq!(
+            node_ids(&d),
+            vec![
+                "tree:p",
+                "spec:p/old",
+                "spec:p/s",
+                "task:p/s/t3",
+                "disc:p/old/d-1"
+            ]
+        );
+        assert_eq!(
+            node(&d, "spec:p/old")["match"]["fields"],
+            json!(["discovery:d-1/finding"])
+        );
+        let disc = node(&d, "disc:p/old/d-1");
+        assert_eq!(disc["parent"], "spec:p/old");
+        assert_eq!(disc["date"], "2026-01-02");
+        assert_eq!(disc["match"]["fields"], json!(["finding"]));
+        assert!(edges(&d, "contains").contains(&e("spec:p/old", "disc:p/old/d-1")));
+        assert_eq!(node(&d, "spec:p/old")["discovery_count"], 1);
+    }
+
+    #[test]
+    fn detail_on_and_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        standard(tmp.path());
+        let off = graph_json(tmp.path(), &[]);
+        assert!(
+            off["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|n| n.get("detail").is_none())
+        );
+        let on = graph_json(tmp.path(), &["--detail"]);
+        assert_eq!(
+            node(&on, "task:p/s/t3")["detail"],
+            json!({"description": "Wire the OAuth callback", "files": [], "acceptance": []})
+        );
+        assert_eq!(node(&on, "spec:p/s")["detail"]["goal"], "goal of s");
+        assert_eq!(
+            node(&on, "tree:p")["detail"],
+            json!({"description": "p tree"})
+        );
+    }
+
+    #[test]
+    fn dirty_data_conflicts_implicit_dangling_cycles_unparsed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut docs = vec![
+            tree("a1", "p"),
+            tree("a2", "p"),
+            spec("b1", "p", "s", "active"),
+            // Duplicate live heads for p/s/t1 (no supersession between them).
+            task("c1", "p", "s", "t1", "pending", &[]),
+            claim(
+                "c1b",
+                "Task",
+                "2026-03-01T00:00:00.000Z",
+                json!({"tree": "p", "spec": "s", "id": "t1", "summary": "newer", "status": "done"}),
+                None,
+            ),
+            task("c2", "p", "s", "t2", "pending", &["t2"]),
+            task("c3", "p", "s", "t3", "pending", &["t4"]),
+            task("c4", "p", "s", "t4", "pending", &["t3"]),
+            task("c5", "p", "s", "t5", "pending", &["ghost-id", ""]),
+            // Tasks whose spec and tree have no claims.
+            task("c6", "q", "orphan", "t1", "pending", &[]),
+        ];
+        docs.push(tree("a3", "closed-one"));
+        docs.push(claim(
+            "a4",
+            "Tree",
+            "2026-02-01T00:00:00.000Z",
+            json!({"name": "closed-one", "status": "closed"}),
+            Some("a3"),
+        ));
+        docs.push(task("c7", "closed-one", "x", "t1", "pending", &[]));
+        write_log(tmp.path(), "user-local-test", &docs);
+        // Unparsed lines: a git conflict marker and broken JSON.
+        let log = tmp.path().join("claims/user-local-test/log.jsonl");
+        let mut body = std::fs::read_to_string(&log).unwrap();
+        body.push_str("<<<<<<< HEAD\n{\"@id\": broken\n");
+        std::fs::write(&log, body).unwrap();
+
+        let doc = graph_json(tmp.path(), &[]);
+        assert_eq!(doc["estate"]["unparsed_lines"], 2);
+        assert_eq!(doc["estate"]["ignored_empty_deps"], 1);
+        assert_eq!(doc["estate"]["asserters"], 1);
+
+        let t1 = node(&doc, "task:p/s/t1");
+        assert_eq!(t1["conflict"], true);
+        assert_eq!(t1["status"], "done", "latest generatedAtTime wins");
+        assert_eq!(
+            t1["claim_iris"],
+            json!(["synthesist:claim/c1", "synthesist:claim/c1b"])
+        );
+        let tp = node(&doc, "tree:p");
+        assert_eq!(tp["duplicate"], true);
+        assert_eq!(tp["claim_iris"].as_array().unwrap().len(), 2);
+
+        let orphan = node(&doc, "spec:q/orphan");
+        assert_eq!(orphan["implicit"], true);
+        assert_eq!(orphan["status"], Value::Null);
+        assert_eq!(node(&doc, "tree:q")["implicit"], true);
+        assert_eq!(node(&doc, "task:q/orphan/t1")["parent"], "spec:q/orphan");
+
+        let ghost = node(&doc, "task:p/s/ghost-id");
+        assert_eq!(ghost["ghost"], "missing");
+        let dangling: Vec<&Value> = doc["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["dangling"] == true)
+            .collect();
+        assert_eq!(dangling.len(), 1);
+        assert_eq!(dangling[0]["target"], "task:p/s/t5");
+
+        let cyc: Vec<(String, String)> = doc["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["cycle"] == true)
+            .map(|e| {
+                (
+                    e["source"].as_str().unwrap().to_string(),
+                    e["target"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            cyc,
+            vec![
+                e("task:p/s/t2", "task:p/s/t2"),
+                e("task:p/s/t3", "task:p/s/t4"),
+                e("task:p/s/t4", "task:p/s/t3")
+            ]
+        );
+        for t in ["task:p/s/t2", "task:p/s/t3", "task:p/s/t4"] {
+            assert_eq!(node(&doc, t)["ready"], false);
+            assert_eq!(node(&doc, t)["cycle"], true);
+        }
+        let a = &doc["counts"]["anomalies"];
+        assert_eq!(a["conflict_nodes"], 1);
+        assert_eq!(a["implicit_specs"], 1);
+        assert_eq!(a["cycle_edges"], 3);
+
+        // Closed tree hidden by default, shown on request.
+        assert!(!node_ids(&doc).contains(&"tree:closed-one".to_string()));
+        let with_closed = graph_json(tmp.path(), &["--include", "closed-trees"]);
+        assert_eq!(node(&with_closed, "tree:closed-one")["status"], "closed");
+        assert!(node_ids(&with_closed).contains(&"task:closed-one/x/t1".to_string()));
+    }
+
+    #[test]
+    fn outcome_and_campaign_relations() {
+        let tmp = tempfile::tempdir().unwrap();
+        standard(tmp.path());
+        write_log(
+            tmp.path(),
+            "user-local-other",
+            &[
+                claim(
+                    "o1",
+                    "Outcome",
+                    "2026-02-01T00:00:00.000Z",
+                    json!({"tree": "p", "spec": "old", "status": "deferred"}),
+                    None,
+                ),
+                claim(
+                    "o2",
+                    "Outcome",
+                    "2026-02-02T00:00:00.000Z",
+                    json!({"tree": "p", "spec": "old", "status": "superseded_by", "linkedSpec": "p/s", "note": "absorbed"}),
+                    None,
+                ),
+                claim(
+                    "k1",
+                    "Campaign",
+                    "2026-02-03T00:00:00.000Z",
+                    json!({"tree": "p", "spec": "s", "kind": "active", "title": "Login", "blockedBy": ["old"]}),
+                    None,
+                ),
+            ],
+        );
+        let doc = graph_json(tmp.path(), &[]);
+        let old = node(&doc, "spec:p/old");
+        assert_eq!(old["effective_state"], "superseded_by");
+        assert_eq!(old["status"], "draft");
+        assert_eq!(
+            old["outcome"],
+            json!({"status": "superseded_by", "note": "absorbed", "linked_spec": "p/s"})
+        );
+        assert_eq!(
+            node(&doc, "spec:p/s")["campaign"],
+            json!({"kind": "active", "title": "Login"})
+        );
+        assert_eq!(
+            edges(&doc, "superseded_by"),
+            vec![e("spec:p/old", "spec:p/s")]
+        );
+        assert_eq!(edges(&doc, "blocked_by"), vec![e("spec:p/old", "spec:p/s")]);
+    }
+
+    #[test]
+    fn node_ids_percent_encode_reserved_characters() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_log(
+            tmp.path(),
+            "user-local-test",
+            &[task("c1", "my tree", "a:b", "t#1", "pending", &["x/y"])],
+        );
+        let doc = graph_json(tmp.path(), &[]);
+        let t = node(&doc, "task:my%20tree/a%3Ab/t%231");
+        assert_eq!(t["parent"], "spec:my%20tree/a%3Ab");
+        assert_eq!(t["task_id"], "t#1");
+        assert_eq!(node(&doc, "task:my%20tree/a%3Ab/x%2Fy")["ghost"], "missing");
+        assert_eq!(node(&doc, "tree:my%20tree")["label"], "my tree");
+    }
+
+    #[test]
+    fn output_is_deterministic_apart_from_generated_at() {
+        let tmp = tempfile::tempdir().unwrap();
+        standard(tmp.path());
+        let run = || {
+            let out = graph_cmd(tmp.path(), &["--detail", "--search", "t"])
+                .assert()
+                .success()
+                .get_output()
+                .stdout
+                .clone();
+            let mut v: Value = serde_json::from_slice(&out).unwrap();
+            v["generated_at"] = Value::Null;
+            serde_json::to_string(&v).unwrap()
+        };
+        let raw = |args: &[&str]| {
+            graph_cmd(tmp.path(), args)
+                .assert()
+                .success()
+                .get_output()
+                .stdout
+                .clone()
+        };
+        assert_eq!(run(), run());
+        // Byte-level: only the generated_at value may differ.
+        let (a, b) = (
+            String::from_utf8(raw(&[])).unwrap(),
+            String::from_utf8(raw(&[])).unwrap(),
+        );
+        let strip = |s: &str| {
+            let i = s.find("\"generated_at\":\"").unwrap() + 16;
+            let j = i + s[i..].find('"').unwrap();
+            format!("{}{}", &s[..i], &s[j..])
+        };
+        assert_eq!(strip(&a), strip(&b));
+    }
+
+    #[test]
+    fn graph_leaves_the_estate_byte_identical() {
+        let tmp = tempfile::tempdir().unwrap();
+        standard(tmp.path());
+        let snapshot = || {
+            let mut v: Vec<(String, Vec<u8>)> = Vec::new();
+            for entry in walk(&tmp.path().join("claims")) {
+                v.push((entry.display().to_string(), std::fs::read(&entry).unwrap()));
+            }
+            v.sort();
+            v
+        };
+        let before = snapshot();
+        graph_json(
+            tmp.path(),
+            &["--detail", "--include", "discoveries,closed-trees"],
+        );
+        assert_eq!(before, snapshot());
+        assert!(!tmp.path().join("claims/_view.gamma").exists());
+    }
+
+    fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let p = entry.unwrap().path();
+            if p.is_dir() {
+                out.extend(walk(&p));
+            } else {
+                out.push(p);
+            }
+        }
+        out
+    }
+}
