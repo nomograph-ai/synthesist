@@ -28,13 +28,13 @@ path = "src/lib.rs"
 
 [dependencies]
 # v3 substrate: per-asserter JSON-LD logs (serde_json), gamma index
-# (redb), content addressing (blake3), timestamps (chrono).
+# (redb), content addressing (blake3), timestamps (time).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 blake3 = "1"
 anyhow = "1"
 thiserror = "2"
-chrono = { version = "0.4", features = ["serde"] }
+time = { version = "0.3", features = ["formatting", "parsing", "macros", "serde"] }
 
 # v3 gamma graph index. A redb-backed POS/PSO triple index plus a
 # canonical-doc table, sized to the measured query surface (H1-H10).
