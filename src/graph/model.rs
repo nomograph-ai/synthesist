@@ -40,6 +40,17 @@ pub struct EstateInfo {
     /// Discoveries / outcomes / campaigns naming a spec with neither a
     /// Spec claim nor tasks (no node to attach to).
     pub orphan_records: usize,
+    /// Claims whose `@type` names a graph type as a full IRI
+    /// (`https://nomograph.org/synthesist/Task`): not graph records to
+    /// any synthesist command, so not drawn.
+    pub expanded_iri_types: usize,
+    /// `synthesist:supersedes` values spelled as a full claim IRI: they
+    /// supersede only a claim whose `@id` is spelled the same way, as
+    /// in every other command.
+    pub expanded_iri_supersedes: usize,
+    /// `@id`s on more than one line with differing content; the last
+    /// line read wins, as in the index.
+    pub duplicate_claim_ids: usize,
 }
 
 #[derive(Debug, Default, Serialize)]

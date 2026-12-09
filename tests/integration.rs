@@ -1393,4 +1393,261 @@ mod graph {
         }
         out
     }
+
+    // ---------------------------------------------------------------
+    // Cross-check: the graph and the rest of the CLI agree on liveness.
+    // ---------------------------------------------------------------
+
+    type Row = (String, String, String, String);
+
+    /// Run a CLI command against `dir` (always with --data-dir).
+    fn cli(dir: &Path, args: &[&str]) -> Value {
+        let mut cmd = Command::cargo_bin("synthesist").unwrap();
+        let out = cmd
+            .current_dir(dir)
+            .env("SYNTHESIST_OFFLINE", "1")
+            .env_remove("SYNTHESIST_DIR")
+            .env_remove("SYNTHESIST_SESSION")
+            .env_remove("SYNTHESIST_MANIFEST")
+            .arg("--data-dir")
+            .arg(dir)
+            .args(args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        serde_json::from_slice(&out).unwrap_or(Value::Null)
+    }
+
+    /// (tree, spec, task id, status) of every live task head `task list`
+    /// reports, over every spec `spec list` reports in every tree
+    /// `tree list --include-closed` reports.
+    fn cli_task_rows(dir: &Path) -> Vec<Row> {
+        let mut rows = Vec::new();
+        let trees = cli(dir, &["tree", "list", "--include-closed"]);
+        let mut specs = std::collections::BTreeSet::new();
+        for t in trees["trees"].as_array().unwrap() {
+            let tree = t["name"].as_str().unwrap();
+            for s in cli(dir, &["spec", "list", tree])["specs"]
+                .as_array()
+                .unwrap()
+            {
+                specs.insert((tree.to_string(), s["id"].as_str().unwrap().to_string()));
+            }
+        }
+        for (tree, spec) in specs {
+            let tl = cli(dir, &["task", "list", &format!("{tree}/{spec}")]);
+            for t in tl["tasks"].as_array().unwrap() {
+                rows.push((
+                    tree.clone(),
+                    spec.clone(),
+                    t["id"].as_str().unwrap().to_string(),
+                    t["status"].as_str().unwrap().to_string(),
+                ));
+            }
+        }
+        rows.sort();
+        rows
+    }
+
+    /// The same rows from the graph document, plus the keys it flags
+    /// as conflicting (more than one live head).
+    fn graph_task_rows(doc: &Value) -> (Vec<Row>, Vec<(String, String, String)>) {
+        let nodes = doc["nodes"].as_array().unwrap();
+        let label = |id: &Value| {
+            nodes.iter().find(|n| &n["id"] == id).unwrap()["label"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let parent = |id: &Value| nodes.iter().find(|n| &n["id"] == id).unwrap()["parent"].clone();
+        let (mut rows, mut conflicts) = (Vec::new(), Vec::new());
+        for n in nodes
+            .iter()
+            .filter(|n| n["kind"] == "task" && n.get("ghost").is_none())
+        {
+            let (tree, spec) = (label(&parent(&n["parent"])), label(&n["parent"]));
+            let id = n["task_id"].as_str().unwrap().to_string();
+            if n.get("conflict").is_some() {
+                conflicts.push((tree.clone(), spec.clone(), id.clone()));
+            }
+            rows.push((tree, spec, id, n["status"].as_str().unwrap().to_string()));
+        }
+        rows.sort();
+        conflicts.sort();
+        (rows, conflicts)
+    }
+
+    fn keys(rows: &[Row]) -> Vec<(String, String, String)> {
+        let mut k: Vec<_> = rows
+            .iter()
+            .map(|(a, b, c, _)| (a.clone(), b.clone(), c.clone()))
+            .collect();
+        k.dedup();
+        k
+    }
+
+    fn claim_iri_of(doc: &Value, id: &str) -> String {
+        node(doc, id)["claim_iri"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn graph_task_set_matches_task_list_across_the_estate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let s = |args: &[&str]| {
+            let mut a = vec!["--session", "s1"];
+            a.extend_from_slice(args);
+            cli(dir, &a);
+        };
+        cli(dir, &["init"]);
+        cli(dir, &["session", "start", "s1"]);
+        s(&["phase", "set", "plan"]);
+        for t in ["web", "ops", "old"] {
+            s(&["tree", "add", t, "--description", t]);
+        }
+        for sp in ["web/login", "web/billing", "ops/deploy", "old/legacy"] {
+            s(&["spec", "add", sp, "--goal", "g"]);
+        }
+        let add = |sp: &str, id: &str, deps: &str| {
+            let mut a = vec!["task", "add", sp, "do it", "--id", id];
+            if !deps.is_empty() {
+                a.extend_from_slice(&["--depends-on", deps]);
+            }
+            s(&a);
+        };
+        add("web/login", "t1", "");
+        add("web/login", "t2", "t1");
+        add("web/login", "t3", "t2");
+        add("web/login", "t4", "");
+        add("web/billing", "t1", "");
+        add("web/billing", "t2", "t1");
+        add("ops/deploy", "t1", "");
+        add("ops/deploy", "t2", "t1");
+        add("ops/deploy", "t3", "");
+        add("old/legacy", "t1", "");
+        s(&["phase", "set", "agree"]);
+        s(&["phase", "set", "execute"]);
+        s(&["task", "claim", "web/login", "t1"]);
+        s(&["task", "done", "web/login", "t1"]);
+        s(&["task", "claim", "web/login", "t2"]);
+        s(&["phase", "set", "reflect"]);
+        s(&["phase", "set", "replan"]);
+        s(&[
+            "task",
+            "cancel",
+            "web/login",
+            "t4",
+            "--reason",
+            "not needed",
+        ]);
+        s(&["phase", "set", "agree"]);
+        s(&["phase", "set", "execute"]);
+        s(&["task", "wait", "web/billing", "t1", "--reason", "vendor"]);
+        s(&[
+            "task",
+            "update",
+            "web/billing",
+            "t2",
+            "--summary",
+            "renamed",
+        ]);
+        s(&["task", "claim", "ops/deploy", "t1"]);
+        s(&["task", "block", "ops/deploy", "t1"]);
+        s(&["spec", "update", "web/billing", "--status", "draft"]);
+        s(&["outcome", "add", "old/legacy", "--status", "abandoned"]);
+        s(&["tree", "close", "old"]);
+
+        let all = ["--include", "closed-trees"];
+        let doc = graph_json(dir, &all);
+        let cli_rows = cli_task_rows(dir);
+        let (graph_rows, conflicts) = graph_task_rows(&doc);
+        assert_eq!(cli_rows.len(), 10, "{cli_rows:?}");
+        assert_eq!(graph_rows, cli_rows, "CLI-written estate: identical");
+        assert!(conflicts.is_empty());
+
+        // Hand-written claims in the forms the CLI reads literally, in a
+        // second asserter's log.
+        let short = |iri: String| iri.trim_start_matches("synthesist:claim/").to_string();
+        let d2 = short(claim_iri_of(&doc, "task:ops/deploy/t2"));
+        let d3 = short(claim_iri_of(&doc, "task:ops/deploy/t3"));
+        let b1 = claim_iri_of(&doc, "task:web/billing/t1");
+        let at = "2030-01-01T00:00:00.000Z";
+        let raw = |id: &str, tree: &str, spec: &str, tid: &str, status: &str| {
+            claim(
+                id,
+                "Task",
+                at,
+                json!({"tree": tree, "spec": spec, "id": tid,
+                "summary": "raw", "status": status}),
+                None,
+            )
+        };
+        // 1. A second live head for web/login/t3 (no supersedes).
+        let dup_head = raw("x1", "web", "login", "t3", "waiting");
+        // 2. Supersedes spelled as a full IRI: does not supersede.
+        let mut expanded = raw("x2", "ops", "deploy", "t2", "done");
+        expanded["synthesist:supersedes"] =
+            json!(format!("https://nomograph.org/synthesist/claim/{d2}"));
+        // 3. @type spelled as a full IRI: not a task to any command.
+        let mut full_type = raw("x3", "ops", "deploy", "t9", "pending");
+        full_type["@type"] = json!("https://nomograph.org/synthesist/Task");
+        // 4. Supersedes as a list: supersedes each member.
+        let mut listed = raw("x4", "ops", "deploy", "t3", "done");
+        listed["synthesist:supersedes"] = json!([format!("synthesist:claim/{d3}")]);
+        // 5. The same @id as web/billing/t1's head with other content.
+        let mut same_id = raw("x5", "web", "billing", "t1", "blocked");
+        same_id["@id"] = json!(b1);
+        // 6. A status outside the schema, kept raw by both.
+        let mut odd = raw("x6", "web", "login", "t2", "x\" onfocus=\"alert(1)");
+        odd["synthesist:supersedes"] = json!(format!(
+            "synthesist:claim/{}",
+            short(claim_iri_of(&doc, "task:web/login/t2"))
+        ));
+        // `zz-` sorts after the CLI's own log, so line 5 is read last.
+        write_log(
+            dir,
+            "zz-other",
+            &[dup_head, expanded, full_type, listed, same_id, odd],
+        );
+
+        let doc = graph_json(dir, &all);
+        let cli_rows = cli_task_rows(dir);
+        let (graph_rows, conflicts) = graph_task_rows(&doc);
+        // Same keys; every graph row is a CLI row; the extra CLI rows are
+        // exactly the duplicate live heads the graph flags as conflicts.
+        assert_eq!(keys(&graph_rows), keys(&cli_rows));
+        assert!(
+            graph_rows.iter().all(|r| cli_rows.contains(r)),
+            "{graph_rows:?}\n{cli_rows:?}"
+        );
+        let mut multi: Vec<(String, String, String)> = keys(&cli_rows)
+            .into_iter()
+            .filter(|k| {
+                cli_rows
+                    .iter()
+                    .filter(|r| (&r.0, &r.1, &r.2) == (&k.0, &k.1, &k.2))
+                    .count()
+                    > 1
+            })
+            .collect();
+        multi.sort();
+        assert_eq!(multi, conflicts);
+        let k = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+        assert_eq!(
+            conflicts,
+            vec![k("ops", "deploy", "t2"), k("web", "login", "t3")]
+        );
+        assert_eq!(cli_rows.len(), graph_rows.len() + 2);
+        let row = |id: &str| node(&doc, id)["status"].as_str().unwrap().to_string();
+        assert_eq!(row("task:ops/deploy/t3"), "done");
+        assert_eq!(row("task:web/billing/t1"), "blocked");
+        assert_eq!(row("task:web/login/t2"), "x\" onfocus=\"alert(1)");
+        assert!(!node_ids(&doc).contains(&"task:ops/deploy/t9".to_string()));
+        assert_eq!(doc["estate"]["expanded_iri_types"], 1);
+        assert_eq!(doc["estate"]["expanded_iri_supersedes"], 1);
+        assert_eq!(doc["estate"]["duplicate_claim_ids"], 1);
+        assert_eq!(doc["counts"]["anomalies"]["unknown_task_statuses"], 1);
+    }
 }

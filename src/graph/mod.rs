@@ -86,6 +86,9 @@ pub fn project_records(
 ) -> Document {
     estate.ignored_empty_deps = records.ignored_empty_deps;
     estate.skipped_records = records.skipped_records;
+    estate.expanded_iri_types = records.forms.expanded_iri_types;
+    estate.expanded_iri_supersedes = records.forms.expanded_iri_supersedes;
+    estate.duplicate_claim_ids = records.forms.duplicate_claim_ids;
     let graph = build::build(records);
     estate.orphan_records = graph.orphan_records;
     let matched = opts
