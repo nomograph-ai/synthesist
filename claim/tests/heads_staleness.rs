@@ -1,15 +1,16 @@
-//! Staleness signal: an edit that keeps every log's line count the same
-//! is not noticed.
+//! Staleness signal: an edit that keeps every log's line count (and
+//! here even its byte length) the same must be noticed.
 //!
-//! `heads::current_heads` hashes asserter directory names and per-log
-//! LINE COUNTS. Any change that preserves the count -- a `git pull`
-//! that rewrites a line, a hand fix, a rebase that swaps one claim for
-//! another, a truncated-then-rewritten file -- leaves the signal
-//! unchanged, so `Gamma::open` keeps serving the old index.
+//! Before substrate t4, `heads::current_heads` hashed asserter directory
+//! names and per-log LINE COUNTS. Any change that preserved the count --
+//! a `git pull` that rewrites a line, a hand fix, a rebase that swaps one
+//! claim for another -- left the signal unchanged, so `Gamma::open` kept
+//! serving the old index. The per-log signal (length, prefix hash, file
+//! metadata) catches it.
 //!
 //! The test builds an on-disk index, rewrites one claim's value in
-//! place (same number of lines), reopens the index, and asks for the
-//! value. Desired end state: the new value. Today: the old one.
+//! place (same number of lines, same length), reopens the index, and
+//! asks for the value. Expected: the new value.
 //!
 //! Run: `cargo test -p nomograph-claim --test heads_staleness --
 //!       --include-ignored --nocapture`
@@ -77,9 +78,8 @@ fn edit_in_place() -> (bool, Option<String>) {
 }
 
 /// Desired end state: a same-line-count edit moves the signal and the
-/// reopened index serves the new value. Fails today.
+/// reopened index serves the new value. Passes since the per-log signal (t4).
 #[test]
-#[ignore = "substrate t4: per-log content signal instead of line counts"]
 fn same_line_count_edit_is_noticed() {
     let (changed, served) = edit_in_place();
     assert!(
