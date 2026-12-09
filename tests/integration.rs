@@ -1043,7 +1043,10 @@ mod graph {
         standard(tmp.path());
         let html = graph_out(tmp.path(), &["--format", "html"]);
         assert!(html.starts_with("<!DOCTYPE html>"));
-        let lower = html.to_ascii_lowercase();
+        // The SVG namespace name is an identifier, not a fetch.
+        let lower = html
+            .to_ascii_lowercase()
+            .replace("\"http://www.w3.org/2000/svg\"", "");
         assert!(!lower.contains("http://") && !lower.contains("https://"));
         assert!(!lower.contains("<script src") && !lower.contains("<link"));
         assert!(html.contains("Content-Security-Policy"));
@@ -1649,5 +1652,136 @@ mod graph {
         assert_eq!(doc["estate"]["expanded_iri_supersedes"], 1);
         assert_eq!(doc["estate"]["duplicate_claim_ids"], 1);
         assert_eq!(doc["counts"]["anomalies"]["unknown_task_statuses"], 1);
+    }
+
+    // ---------------------------------------------------------------
+    // Hostile text in every field of the HTML page.
+    // ---------------------------------------------------------------
+
+    /// One payload per markup context the page uses.
+    const XSS: [&str; 5] = [
+        "x\" onfocus=\"document.title='XSS-STATUS'\" autofocus=\"",
+        "</script><script>document.title='XSS1'</script>",
+        "\"><img src=x onerror=\"document.title='XSS2'\">",
+        "x' onmouseover='document.title=\"XSS3\"'",
+        "toString",
+    ];
+
+    /// An estate whose every text field, id, name and status carries a
+    /// payload (tests here and the browser checks use the same shape).
+    fn hostile_estate(dir: &Path) {
+        let mut docs = Vec::new();
+        let mut n = 0;
+        let mut id = || {
+            n += 1;
+            format!("h{n}")
+        };
+        for (i, p) in XSS.iter().enumerate() {
+            let tree = format!("tree{i}{p}");
+            let spec = format!("spec{i}{p}");
+            docs.push(claim(
+                &id(),
+                "Tree",
+                "2026-01-01T00:00:00.000Z",
+                json!({"name": tree, "description": p, "status": p}),
+                None,
+            ));
+            docs.push(claim(&id(), "Spec", "2026-01-01T00:00:00.000Z",
+                json!({"tree": tree, "id": spec, "status": p, "goal": p, "constraints": p, "decisions": p}), None));
+            docs.push(claim(&id(), "Task", "2026-01-01T00:00:00.000Z",
+                json!({"tree": tree, "spec": spec, "id": format!("t{p}"), "summary": p, "status": p,
+                       "description": p, "owner": p, "gate": p, "files": [p], "dependsOn": [format!("u{p}")],
+                       "acceptance": [{"criterion": p, "verifyCmd": p}]}), None));
+            docs.push(claim(&id(), "Task", "2026-01-01T00:00:00.000Z",
+                json!({"tree": tree, "spec": spec, "id": format!("u{p}"), "summary": p, "status": "pending",
+                       "dependsOn": [format!("missing{p}")]}), None));
+            docs.push(claim(
+                &id(),
+                "Discovery",
+                "2026-01-01T00:00:00.000Z",
+                json!({"tree": tree, "spec": spec, "id": format!("d{p}"), "date": p, "finding": p,
+                       "impact": p, "action": p}),
+                None,
+            ));
+            docs.push(claim(
+                &id(),
+                "Outcome",
+                "2026-01-01T00:00:00.000Z",
+                json!({"tree": tree, "spec": spec, "status": p, "note": p, "linkedSpec": p}),
+                None,
+            ));
+            docs.push(claim(&id(), "Campaign", "2026-01-01T00:00:00.000Z",
+                json!({"tree": tree, "spec": spec, "kind": p, "title": p, "summary": p, "blockedBy": [p]}), None));
+        }
+        write_log(dir, "user-local-test", &docs);
+    }
+
+    #[test]
+    fn html_page_keeps_hostile_values_out_of_markup() {
+        let tmp = tempfile::tempdir().unwrap();
+        hostile_estate(tmp.path());
+        let doc = graph_json(tmp.path(), &["--include", "discoveries"]);
+        let a = &doc["counts"]["anomalies"];
+        assert_eq!(a["unknown_task_statuses"], XSS.len(), "{a}");
+        assert_eq!(a["unknown_spec_statuses"], XSS.len(), "{a}");
+        assert_eq!(a["unknown_outcome_statuses"], XSS.len(), "{a}");
+
+        let out = graph_cmd(
+            tmp.path(),
+            &["--format", "html", "--include", "discoveries"],
+        )
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+        let html = String::from_utf8(out).unwrap();
+        // Outside the JSON data block (which is \u-escaped and parsed
+        // with JSON.parse), no payload may appear as markup.
+        let open = "<script id=\"graph-data\" type=\"application/json\">";
+        let start = html.find(open).unwrap() + open.len();
+        let end = start + html[start..].find("</script>").unwrap();
+        let data = &html[start..end];
+        let rest = format!("{}{}", &html[..start], &html[end..]);
+        assert!(!data.contains('<') && !data.contains('>'));
+        let lower = rest.to_ascii_lowercase();
+        for bad in [
+            "onfocus=\"",
+            "onerror=\"",
+            "onmouseover='",
+            "autofocus=\"",
+            "<img",
+            "document.title='xss",
+        ] {
+            assert!(!lower.contains(bad), "{bad} in markup");
+        }
+        assert_eq!(html.matches("<script").count(), 2);
+        assert_eq!(html.matches("</script").count(), 2);
+        // The document still carries the raw values (they are data).
+        let v: Value = serde_json::from_str(data).unwrap();
+        assert!(
+            v["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["status"] == XSS[0])
+        );
+    }
+
+    /// The pure helpers of graph.js (closed class tables, hash encoding,
+    /// search highlighting) under node, when node is installed.
+    #[test]
+    fn graph_js_pure_helpers() {
+        let script =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/graph_js/pure_helpers.test.js");
+        match std::process::Command::new("node").arg(&script).output() {
+            Ok(out) => assert!(
+                out.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+            Err(e) => eprintln!("skipping graph_js_pure_helpers: node not runnable ({e})"),
+        }
     }
 }
