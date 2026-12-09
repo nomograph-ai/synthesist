@@ -28,6 +28,10 @@ fn synth_session(dir: &TempDir, session: &str) -> Command {
 fn campaign_add_both_kinds_then_list() {
     let dir = TempDir::new().unwrap();
     synth(&dir).arg("init").assert().success();
+    synth(&dir)
+        .args(["session", "start", "m3"])
+        .assert()
+        .success();
 
     synth_session(&dir, "m3")
         .args(["tree", "add", "campaigns"])

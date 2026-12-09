@@ -10,6 +10,10 @@
 //!   step no command accepts now (for example pending -> done).
 //! - `done_with_unmet_dependencies`: a done task depends on a task that
 //!   is not done.
+//! - `dependency_cycle`: tasks of a spec depend on each other in a loop.
+//! - `duplicate_head`: a tree name or spec path has several live heads.
+//! - `unstarted_session`: a session wrote claims without ever being
+//!   started.
 //! - `orphan_tree` / `orphan_spec`: live claims name a tree with no Tree
 //!   claim, or a spec with no Spec claim.
 
@@ -30,6 +34,7 @@ pub fn check_history(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> 
     dependency_cycles(store, issues)?;
     orphans(store, issues)?;
     duplicate_heads(store, issues)?;
+    unstarted_sessions(store, issues)?;
     Ok(())
 }
 
@@ -287,6 +292,46 @@ fn duplicate_heads(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> {
     Ok(())
 }
 
+/// Flag sessions that wrote claims but have no Session claim. A session
+/// asserter is `user:local:<user>:<session>`; asserters of any other
+/// shape (migrated estates, imports) are not sessions and are skipped.
+fn unstarted_sessions(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> {
+    let session_type = wf::type_iri("session");
+    let mut started: BTreeSet<String> = BTreeSet::new();
+    let mut wrote: BTreeMap<String, usize> = BTreeMap::new();
+    for doc in store.iter_claims()? {
+        let asserter = crate::session_rules::asserter_of(&doc).to_string();
+        if doc.get("@type").and_then(|v| v.as_str()) == Some(session_type.as_str()) {
+            started.insert(asserter);
+        } else {
+            *wrote.entry(asserter).or_default() += 1;
+        }
+    }
+    for (asserter, count) in wrote {
+        if started.contains(&asserter) {
+            continue;
+        }
+        let Some(session) = asserter
+            .strip_prefix("user:local:")
+            .and_then(|rest| rest.split_once(':'))
+            .map(|(_, session)| session)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        issues.push(json!({
+            "level": "warn",
+            "kind": "unstarted_session",
+            "claim_count": count,
+            "message": format!(
+                "session {session} ({asserter}) wrote {count} claim(s) but was never started; \
+                 new writes from it are refused until `synthesist session start {session}`"
+            ),
+        }));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,6 +343,10 @@ mod tests {
         let store = SynthStore::init_at(&dir.path().join("claims"))
             .unwrap()
             .with_asserter("user:local:test:s1");
+        let mut store = store;
+        store
+            .append(ClaimType::Session, json!({"id": "s1"}), None)
+            .unwrap();
         (dir, store)
     }
 
@@ -451,6 +500,33 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .starts_with("spec k/s has 2 live heads")
+        );
+    }
+
+    #[test]
+    fn flags_sessions_that_wrote_without_starting() {
+        let (dir, mut store) = store();
+        parents(&mut store);
+        drop(store);
+        let mut ghost = SynthStore::open_at(&dir.path().join("claims"))
+            .unwrap()
+            .with_asserter("user:local:test:ghost");
+        chain(&mut ghost, "t1", &["pending", "in_progress"], &[]);
+        // Not a session asserter: no session segment.
+        let mut base = SynthStore::open_at(&dir.path().join("claims"))
+            .unwrap()
+            .with_asserter("user:local:test");
+        chain(&mut base, "t2", &["pending"], &[]);
+
+        let mut issues = Vec::new();
+        check_history(&base, &mut issues).unwrap();
+        assert_eq!(kinds(&issues), ["unstarted_session"], "{issues:?}");
+        assert_eq!(issues[0]["claim_count"], 2);
+        assert!(
+            issues[0]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("session ghost (user:local:test:ghost) wrote 2 claim(s)")
         );
     }
 

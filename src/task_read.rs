@@ -43,6 +43,23 @@ pub fn find_task(
         .find(|(_, p)| task_id_of(p) == task_id))
 }
 
+/// Live in_progress tasks whose owner is `owner`, as (tree, spec, id).
+pub fn owned_in_progress(store: &SynthStore, owner: &str) -> Result<Vec<(String, String, String)>> {
+    let mut out = Vec::new();
+    for (_, doc) in store.live_docs(&crate::wire_format::type_iri("task"))? {
+        let bare = crate::store::bare_props(&doc);
+        let text = |key: &str| bare.get(key).and_then(|v| v.as_str()).unwrap_or("");
+        if text("status") != "in_progress" || text("owner") != owner {
+            continue;
+        }
+        if text("tree").is_empty() || text("spec").is_empty() || text("id").is_empty() {
+            continue;
+        }
+        out.push((text("tree").into(), text("spec").into(), text("id").into()));
+    }
+    Ok(out)
+}
+
 fn task_id_of(props: &Value) -> &str {
     props.get("id").and_then(|v| v.as_str()).unwrap_or("")
 }

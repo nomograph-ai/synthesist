@@ -61,6 +61,7 @@ fn cmd_session_start(
     }
 
     let mut store = SynthStore::discover()?.with_asserter(session_asserter.clone());
+    crate::session_rules::require_not_open(&store, &session_asserter, id)?;
     store
         .append(ClaimType::Session, Value::Object(props), None)
         .map_err(|e| anyhow!("session start failed: {e}"))?;
@@ -292,6 +293,8 @@ fn cmd_session_close(id: &str, start_id: Option<&str>, session: &Option<String>)
             candidates.first().unwrap()
         }
     };
+
+    crate::session_rules::require_no_open_work(&store, id)?;
 
     let prior_id = short_claim_id(&chosen.iri);
     let mut props = serde_json::Map::new();

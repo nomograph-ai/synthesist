@@ -12,10 +12,9 @@ use serde_json::{Value, json};
 use crate::acceptance;
 use crate::cli::TaskCmd;
 use crate::dep_rules;
-use crate::store::{SynthStore, bare_props, json_out, parse_tree_spec};
-use crate::task_read::{find_task, live_tasks};
+use crate::store::{SynthStore, json_out, parse_tree_spec};
+use crate::task_read::{find_task, live_tasks, owned_in_progress};
 use crate::task_rules::{self, Actor, TaskAction};
-use crate::wire_format as wf;
 
 /// Load the live head of a task and check that `action` may act on it
 /// (see `crate::task_rules`). Every writing task command starts here.
@@ -616,23 +615,6 @@ fn cmd_task_reset(
         "owned_by": owned_by.or(actor.session.as_deref()),
         "reset_by": actor.session,
     }))
-}
-
-/// Live in_progress tasks whose owner is `owner`, as (tree, spec, id).
-fn owned_in_progress(store: &SynthStore, owner: &str) -> Result<Vec<(String, String, String)>> {
-    let mut out = Vec::new();
-    for (_, doc) in store.live_docs(&wf::type_iri("task"))? {
-        let bare = bare_props(&doc);
-        let text = |key: &str| bare.get(key).and_then(|v| v.as_str()).unwrap_or("");
-        if text("status") != "in_progress" || text("owner") != owner {
-            continue;
-        }
-        if text("tree").is_empty() || text("spec").is_empty() || text("id").is_empty() {
-            continue;
-        }
-        out.push((text("tree").into(), text("spec").into(), text("id").into()));
-    }
-    Ok(out)
 }
 
 /// `synthesist task acceptance <tree>/<spec> <task_id> --criterion ...

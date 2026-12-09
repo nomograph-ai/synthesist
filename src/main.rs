@@ -26,6 +26,7 @@ mod overlay;
 mod parents;
 mod phase_rules;
 mod schema;
+mod session_rules;
 mod skill;
 mod store;
 mod surface;
@@ -213,6 +214,20 @@ fn run(cli: cli::Cli) -> anyhow::Result<()> {
             eprintln!("  then:      synthesist --session=<name> ...");
             eprintln!("  or set:    SYNTHESIST_SESSION=<name>");
             std::process::exit(1);
+        }
+    }
+
+    // Session liveness for write operations: the session must have been
+    // started and still be open (see `session_rules`). `session start`
+    // and `session close` apply their own rules; `import` replays
+    // claims under their original asserters.
+    if !no_attribution {
+        let (top, sub) = command_path(&cli.command);
+        if !matches!(top, "session" | "import")
+            && let Some(id) = cli.session.as_deref()
+        {
+            let store = store::SynthStore::discover_for(&cli.session)?;
+            session_rules::require_open(&store, id, format!("{top} {sub}").trim())?;
         }
     }
 
@@ -430,7 +445,13 @@ fn command_path(cmd: &cli::Command) -> (&str, &str) {
             },
         ),
         cli::Command::Session { .. } => ("session", ""),
-        cli::Command::Phase { .. } => ("phase", ""),
+        cli::Command::Phase { cmd } => (
+            "phase",
+            match cmd {
+                cli::PhaseCmd::Set { .. } => "set",
+                cli::PhaseCmd::Show => "show",
+            },
+        ),
         // `import` replays an existing claim log into a fresh estate and
         // is exempt from phase enforcement (it carries no live session).
         // It must report its own `top` here so the exemption at the

@@ -46,6 +46,36 @@ fn parse(stdout: Vec<u8>) -> Value {
 // session close --start-id
 // ---------------------------------------------------------------------------
 
+/// Copy every writer log from `from` into `into`. The writers must be
+/// distinct: this is two people's logs meeting, as after a `git pull`.
+fn merge_logs(from: &TempDir, into: &TempDir) {
+    for entry in std::fs::read_dir(from.path().join("claims")).unwrap() {
+        let entry = entry.unwrap();
+        let log = entry.path().join("log.jsonl");
+        if !log.is_file() {
+            continue;
+        }
+        let target = into.path().join("claims").join(entry.file_name());
+        assert!(!target.exists(), "writer directory collides: {target:?}");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::copy(&log, target.join("log.jsonl")).unwrap();
+    }
+}
+
+/// Give `dir` another live session with the display id `id`. `session
+/// start` refuses an id the same writer already has open, so a
+/// collision can only come from another user starting the same id in
+/// their own log. The summary doubles as that user's name.
+fn other_writer_starts_session(dir: &TempDir, id: &str, summary: &str) {
+    let other = fresh_estate();
+    synth(&other)
+        .env("USER", format!("writer-{summary}"))
+        .args(["session", "start", id, "--summary", summary])
+        .assert()
+        .success();
+    merge_logs(&other, dir);
+}
+
 #[test]
 fn session_close_start_id_picks_correct_session_when_ids_collide() {
     // Three sessions all named s1. Each gets a distinct start_id (the
@@ -56,14 +86,8 @@ fn session_close_start_id_picks_correct_session_when_ids_collide() {
         .args(["session", "start", "s1", "--summary", "first"])
         .assert()
         .success();
-    synth(&tmp)
-        .args(["session", "start", "s1", "--summary", "second"])
-        .assert()
-        .success();
-    synth(&tmp)
-        .args(["session", "start", "s1", "--summary", "third"])
-        .assert()
-        .success();
+    other_writer_starts_session(&tmp, "s1", "second");
+    other_writer_starts_session(&tmp, "s1", "third");
 
     // Pull the live list and pick the second one's start_id.
     let listed = synth(&tmp)
@@ -138,10 +162,7 @@ fn session_close_start_id_accepts_unambiguous_short_prefix() {
         .args(["session", "start", "s1", "--summary", "first"])
         .assert()
         .success();
-    synth(&tmp)
-        .args(["session", "start", "s1", "--summary", "second"])
-        .assert()
-        .success();
+    other_writer_starts_session(&tmp, "s1", "second");
 
     // Find a prefix unique to the 'first' session.
     let listed = synth(&tmp)
@@ -202,10 +223,7 @@ fn session_close_start_id_ambiguous_prefix_errors_with_candidates() {
         .args(["session", "start", "s1", "--summary", "first"])
         .assert()
         .success();
-    synth(&tmp)
-        .args(["session", "start", "s1", "--summary", "second"])
-        .assert()
-        .success();
+    other_writer_starts_session(&tmp, "s1", "second");
 
     // The empty-string prefix matches every start_id, so it's
     // unambiguously ambiguous. Empty is rejected with its own message;
@@ -434,17 +452,7 @@ fn other_writer_adds_tree(dir: &TempDir, name: &str, description: &str) {
         .args(["--description", description])
         .assert()
         .success();
-    for entry in std::fs::read_dir(other.path().join("claims")).unwrap() {
-        let entry = entry.unwrap();
-        let log = entry.path().join("log.jsonl");
-        if !log.is_file() {
-            continue;
-        }
-        let target = dir.path().join("claims").join(entry.file_name());
-        assert!(!target.exists(), "writer directory collides: {target:?}");
-        std::fs::create_dir_all(&target).unwrap();
-        std::fs::copy(&log, target.join("log.jsonl")).unwrap();
-    }
+    merge_logs(&other, dir);
 }
 
 #[test]

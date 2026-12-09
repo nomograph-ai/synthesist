@@ -1998,6 +1998,14 @@ fn test_check_warns_about_legacy_history() {
 #[test]
 fn test_new_writes_on_legacy_estate_follow_current_status() {
     let tmp = legacy_estate();
+    // The fixture's session s1 belongs to its own writer; this writer
+    // starts its own before it may write.
+    let err = err_text(&tmp, &["--force", "task", "claim", "k/s", "t4"]);
+    assert!(err.contains("session s1 was never started"), "{err}");
+    synth(&tmp)
+        .args(["session", "start", "s1"])
+        .assert()
+        .success();
     // t4 is pending with no dependencies: the normal path works.
     ok_json(&tmp, &["--force", "task", "claim", "k/s", "t4"]);
     ok_json(&tmp, &["--force", "task", "done", "k/s", "t4"]);
@@ -2334,4 +2342,139 @@ fn test_reset_rejects_mixed_forms() {
     let err = err_text(&tmp, &["--force", "task", "reset", "k/s"]);
     assert!(err.contains("TASK_ID"), "{err}");
     assert_eq!(show(&tmp, "t1")["status"], "in_progress");
+}
+
+// -----------------------------------------------------------------------------
+// Only a started, open session may write (enforcement t15)
+// -----------------------------------------------------------------------------
+
+/// Writes from a session that was never started, is closed, or has an
+/// empty id are refused, with or without --force. Reads are unaffected.
+#[test]
+fn test_writes_need_a_started_open_session() {
+    let tmp = estate_in_plan();
+
+    for args in [
+        &["tree", "add", "x", "--description", "d"][..],
+        &["task", "add", "k/s", "x"][..],
+        &["discovery", "add", "k/s", "--finding", "f"][..],
+        &["outcome", "add", "k/s", "--status", "completed"][..],
+        &["phase", "set", "plan"][..],
+    ] {
+        let (ok, _, err) = forced_as(&tmp, "ghost", args);
+        assert!(!ok, "{args:?}");
+        assert!(
+            err.contains("session ghost was never started")
+                && err.contains("synthesist session start ghost"),
+            "{args:?}: {err}"
+        );
+        assert!(err.contains(&format!("`{} {}`", args[0], args[1])), "{err}");
+    }
+    let (ok, _, err) = forced_as(&tmp, "", &["task", "add", "k/s", "x"]);
+    assert!(!ok);
+    assert!(err.contains("session id is empty"), "{err}");
+
+    // Reads do not need a session at all.
+    ok_json(&tmp, &["task", "list", "k/s"]);
+    assert!(run_as(&tmp, "ghost", &["task", "list", "k/s"]).0);
+    assert!(run_as(&tmp, "ghost", &["phase", "show"]).0);
+
+    // Nothing was written under the ghost session.
+    assert_eq!(log_lines(&tmp, "ghost"), 0);
+
+    // Closing ends the right to write; starting again restores it.
+    ok_json(&tmp, &["task", "add", "k/s", "before close"]);
+    synth(&tmp)
+        .args(["session", "close", "s1"])
+        .assert()
+        .success();
+    let err = err_text(&tmp, &["--force", "task", "add", "k/s", "after close"]);
+    assert!(
+        err.contains(
+            "session s1 is closed; `task add` is accepted only from a started, open session"
+        ),
+        "{err}"
+    );
+    synth(&tmp)
+        .args(["session", "start", "s1"])
+        .assert()
+        .success();
+    ok_json(&tmp, &["--force", "task", "add", "k/s", "after restart"]);
+
+    let check = ok_json(&tmp, &["check"]);
+    assert_eq!(check["warnings"], 0, "{check}");
+}
+
+/// `session start` refuses an id this writer already has open; another
+/// writer's session with the same id is a different session.
+#[test]
+fn test_session_start_refuses_an_open_id() {
+    let tmp = estate_with_fresh_session();
+    let out = synth(&tmp)
+        .args(["session", "start", "s1"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("session s1 is already open; `session start` is accepted only for a session that is not open"),
+        "{err}"
+    );
+    let empty = synth(&tmp).args(["session", "start", ""]).output().unwrap();
+    assert!(!empty.status.success());
+
+    // Another user may start the same id, and each writes under its own.
+    synth(&tmp)
+        .env("USER", "someone-else")
+        .args(["session", "start", "s1"])
+        .assert()
+        .success();
+    let sessions = ok_json(&tmp, &["session", "list"]);
+    assert_eq!(
+        sessions["sessions"].as_array().unwrap().len(),
+        2,
+        "{sessions}"
+    );
+
+    // A user who has not started it cannot borrow it.
+    let out = synth(&tmp)
+        .env("USER", "third-user")
+        .args(["--session", "s1", "--force", "tree", "add", "k"])
+        .args(["--description", "d"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("session s1 was never started"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// `session close` is refused while the session owns in_progress work.
+#[test]
+fn test_session_close_refuses_while_tasks_are_in_progress() {
+    let tmp = estate_with_task_in("in_progress");
+    ok_json(&tmp, &["--force", "task", "add", "k/s", "second"]);
+    ok_json(&tmp, &["--force", "task", "claim", "k/s", "t2"]);
+
+    let out = synth(&tmp)
+        .args(["--force", "session", "close", "s1"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("session s1 still owns 2 in_progress task(s): k/s/t1, k/s/t2")
+            && err.contains("synthesist --session s1 task reset"),
+        "{err}"
+    );
+    // Still open, still able to write.
+    ok_json(&tmp, &["--force", "task", "reset"]);
+    synth(&tmp)
+        .args(["session", "close", "s1"])
+        .assert()
+        .success();
+    let status = ok_json(&tmp, &["session", "status", "s1"]);
+    assert_eq!(status["status"], "closed");
 }
