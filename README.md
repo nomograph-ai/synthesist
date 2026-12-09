@@ -9,10 +9,12 @@
 Specification graph manager for AI-augmented collaborative development.
 Claim-based storage over per-asserter, append-only JSON-LD logs.
 
-> **v3.0.0.** The first v3-native GA release. v3 drops the v2 `.amc`
-> substrate entirely and runs on per-asserter JSON-LD logs plus a
-> disposable redb gamma index. Both the CLI surface and the on-disk
-> format are now frozen for the v3 line. If you are on v2, read
+> **v3.0.1.** Security and dependency maintenance on the v3 GA line
+> (see [`CHANGELOG.md`](CHANGELOG.md)); upgrade from 3.0.0 is a drop-in
+> binary swap. v3 drops the v2 `.amc` substrate entirely and runs on
+> per-asserter JSON-LD logs plus a disposable redb gamma index. Both
+> the CLI surface and the on-disk format are frozen for the v3 line.
+> If you are on v2, read
 > [`MIGRATION-v2-to-v3.md`](MIGRATION-v2-to-v3.md) before upgrading.
 
 ## What it is
@@ -64,7 +66,7 @@ in the substrate.
 
 ```toml
 [tools."http:synthesist"]
-version = "3.0.0"
+version = "3.0.1"
 
 [tools."http:synthesist".platforms]
 macos-arm64 = { url = "https://gitlab.com/api/v4/projects/80084971/packages/generic/synthesist/v{{version}}/synthesist-darwin-arm64", bin = "synthesist" }
