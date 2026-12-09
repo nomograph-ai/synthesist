@@ -1027,6 +1027,103 @@ mod graph {
             .stderr(predicate::str::contains("--search requires non-empty text"));
     }
 
+    fn graph_out(dir: &Path, args: &[&str]) -> String {
+        let out = graph_cmd(dir, args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn format_html_is_one_offline_page_with_detail() {
+        let tmp = tempfile::tempdir().unwrap();
+        standard(tmp.path());
+        let html = graph_out(tmp.path(), &["--format", "html"]);
+        assert!(html.starts_with("<!DOCTYPE html>"));
+        let lower = html.to_ascii_lowercase();
+        assert!(!lower.contains("http://") && !lower.contains("https://"));
+        assert!(!lower.contains("<script src") && !lower.contains("<link"));
+        assert!(html.contains("Content-Security-Policy"));
+        let open = "<script id=\"graph-data\" type=\"application/json\">";
+        let start = html.find(open).unwrap() + open.len();
+        let end = start + html[start..].find("</script>").unwrap();
+        let doc: Value = serde_json::from_str(&html[start..end]).unwrap();
+        assert_eq!(doc["schema"], "synthesist.graph/1");
+        assert_eq!(doc["counts"]["nodes"], 9);
+        // --format html implies --detail (the panel and search need it).
+        assert_eq!(
+            node(&doc, "task:p/s/t3")["detail"]["description"],
+            "Wire the OAuth callback"
+        );
+        assert!(html.contains("id=\"task:p/s/t10\""), "noscript outline");
+    }
+
+    #[test]
+    fn format_dot_and_mermaid() {
+        let tmp = tempfile::tempdir().unwrap();
+        standard(tmp.path());
+        let dot = graph_out(tmp.path(), &["--format", "dot"]);
+        assert!(dot.starts_with("digraph \"synthesist\" {") && dot.trim_end().ends_with('}'));
+        assert!(dot.contains(r#""task:p/s/t1" -> "task:p/s/t2""#));
+        assert_eq!(dot.matches('{').count(), dot.matches('}').count());
+        let filtered = graph_out(tmp.path(), &["--format", "dot", "--spec", "p/old"]);
+        assert!(
+            !filtered.contains("task:p/s/t1"),
+            "dot emits only the selection"
+        );
+
+        let mm = graph_out(tmp.path(), &["--format", "mermaid"]);
+        assert!(mm.starts_with("flowchart LR"));
+        assert!(mm.contains(" --> "));
+        assert!(mm.contains("classDef done"));
+    }
+
+    #[test]
+    fn format_mermaid_refuses_large_selections() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut docs = vec![tree("a1", "p")];
+        for i in 0..101 {
+            docs.push(task(
+                &format!("c{i}"),
+                "p",
+                "s",
+                &format!("t{i}"),
+                "pending",
+                &[],
+            ));
+        }
+        write_log(tmp.path(), "user-local-test", &docs);
+        graph_cmd(tmp.path(), &["--format", "mermaid"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("limited to 100 task nodes"))
+            .stderr(predicate::str::contains("--spec"));
+        // Narrowed below the limit it renders.
+        graph_cmd(
+            tmp.path(),
+            &[
+                "--format",
+                "mermaid",
+                "--search",
+                "do t1",
+                "--search-mode",
+                "filter",
+            ],
+        )
+        .assert()
+        .success();
+        graph_cmd(tmp.path(), &["--format", "svg"])
+            .assert()
+            .failure()
+            .stderr(
+                predicate::str::contains("json, html, dot, mermaid")
+                    .or(predicate::str::contains("possible values")),
+            );
+    }
+
     #[test]
     fn detail_on_and_off() {
         let tmp = tempfile::tempdir().unwrap();

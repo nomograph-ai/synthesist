@@ -65,9 +65,10 @@ pub enum Command {
     /// (diamond conflicts). Read-only; needs no session.
     Conflicts,
     /// Project the whole estate as one JSON graph document
-    /// (`synthesist.graph/1`) for visual renderers and agents.
-    /// Read-only: reads the logs directly, never the gamma index, and
-    /// writes nothing. Needs no session and works in any phase.
+    /// (`synthesist.graph/1`) for visual renderers and agents, or render
+    /// it with --format html | dot | mermaid. Read-only: reads the logs
+    /// directly, never the gamma index, and writes nothing. Needs no
+    /// session and works in any phase.
     Graph(GraphArgs),
 
     /// Manage trees (top-level project domains).
@@ -202,10 +203,11 @@ pub enum Command {
 /// Flags for `synthesist graph`. All optional; filters AND together.
 #[derive(clap::Args, Debug, Clone)]
 pub struct GraphArgs {
-    /// Only this tree (repeatable).
+    /// Only this tree (repeatable). Naming a closed tree includes it.
     #[arg(long = "tree", value_name = "NAME")]
     pub trees: Vec<String>,
-    /// Only this spec, as <tree>/<spec> (repeatable).
+    /// Only this spec, as <tree>/<spec> (repeatable). Naming a spec in
+    /// a closed tree includes it.
     #[arg(long = "spec", value_name = "TREE/SPEC")]
     pub specs: Vec<String>,
     /// Only tasks with these statuses (comma-separated). Removed tasks
@@ -224,8 +226,9 @@ pub struct GraphArgs {
     /// Case-insensitive text search; adds a `match` field to every node.
     #[arg(long, value_name = "TEXT")]
     pub search: Option<String>,
-    /// highlight (default): keep all nodes; filter: keep matches, their
-    /// ancestors and one-hop ghosts.
+    /// Needs --search. highlight (default): keep all nodes; filter: of
+    /// what the other filters kept, keep matches, their ancestors and
+    /// one-hop ghosts.
     #[arg(long, value_parser = ["highlight", "filter"], value_name = "MODE")]
     pub search_mode: Option<String>,
     /// Extra node sets (comma-separated): discoveries, closed-trees.
@@ -237,8 +240,10 @@ pub struct GraphArgs {
     /// Drop ghost nodes and their edges.
     #[arg(long)]
     pub no_ghosts: bool,
-    /// Output format.
-    #[arg(long, default_value = "json", value_parser = ["json"])]
+    /// Output format, to stdout: json (the document), html (one
+    /// self-contained offline page; implies --detail), dot (Graphviz),
+    /// mermaid (refuses more than 100 task nodes).
+    #[arg(long, default_value = "json", value_parser = ["json", "html", "dot", "mermaid"])]
     pub format: String,
 }
 

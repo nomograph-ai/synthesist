@@ -361,8 +361,13 @@ synthesist graph --tree upstream --task-status pending,in_progress
 synthesist graph --spec upstream/auth --ready      # ready tasks; neighbours kept as ghosts
 synthesist graph --search oauth --search-mode filter
 synthesist graph --include discoveries,closed-trees --detail
+synthesist graph --format html > graph.html        # offline page: Overview + Layered DAG
+synthesist graph --tree upstream --format dot      # Graphviz (dot -Tsvg)
+synthesist graph --spec upstream/auth --format mermaid  # max 100 task nodes
 ```
-Rollups always cover each spec's full task set, even when filtered."#;
+Rollups always cover each spec's full task set, even when filtered.
+`--search-mode filter` only narrows what the other filters kept.
+An explicit `--tree` / `--spec` includes a closed tree."#;
 
 const OVERLAY_SECTION: &str = "### Overlays
 Named analysis passes over the gamma index. Each overlay runs a
@@ -677,8 +682,13 @@ synthesist graph --tree upstream --task-status pending,in_progress
 synthesist graph --spec upstream/auth --ready      # ready tasks; neighbours kept as ghosts
 synthesist graph --search oauth --search-mode filter
 synthesist graph --include discoveries,closed-trees --detail
+synthesist graph --format html > graph.html        # offline page: Overview + Layered DAG
+synthesist graph --tree upstream --format dot      # Graphviz (dot -Tsvg)
+synthesist graph --spec upstream/auth --format mermaid  # max 100 task nodes
 ```
 Rollups always cover each spec's full task set, even when filtered.
+`--search-mode filter` only narrows what the other filters kept.
+An explicit `--tree` / `--spec` includes a closed tree.
 
 ## Display Conventions
 
