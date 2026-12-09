@@ -59,6 +59,12 @@ fn campaign_add_both_kinds_then_list() {
         .stdout(predicate::str::contains("active-one"))
         .stdout(predicate::str::contains("active"));
 
+    // A blocker must name a spec or campaign entry that exists.
+    synth_session(&dir, "m3")
+        .args(["spec", "add", "campaigns/other", "--goal", "g"])
+        .assert()
+        .success();
+
     // Backlog campaign with a title + blocked_by deps.
     synth_session(&dir, "m3")
         .args([

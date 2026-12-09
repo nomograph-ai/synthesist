@@ -2478,3 +2478,111 @@ fn test_session_close_refuses_while_tasks_are_in_progress() {
     let status = ok_json(&tmp, &["session", "status", "s1"]);
     assert_eq!(status["status"], "closed");
 }
+
+// -----------------------------------------------------------------------------
+// Links to other specs must resolve (enforcement t16)
+// -----------------------------------------------------------------------------
+
+/// `outcome add --linked-spec` accepts only another existing spec.
+#[test]
+fn test_outcome_linked_spec_must_exist() {
+    let tmp = estate_in_plan();
+    let superseded = ["outcome", "add", "k/s", "--status", "superseded_by"];
+
+    let err = err_text(
+        &tmp,
+        &[&superseded[..], &["--linked-spec", "k/gone"]].concat(),
+    );
+    assert!(
+        err.contains("outcome for k/s cannot link to k/gone: that spec does not exist."),
+        "{err}"
+    );
+    let err = err_text(
+        &tmp,
+        &[&superseded[..], &["--linked-spec", "nowhere/s"]].concat(),
+    );
+    assert!(err.contains("cannot link to nowhere/s"), "{err}");
+    for own in ["k/s", "s"] {
+        let err = err_text(&tmp, &[&superseded[..], &["--linked-spec", own]].concat());
+        assert!(
+            err.contains("outcome for k/s cannot link to its own spec"),
+            "{err}"
+        );
+    }
+    let err = err_text(
+        &tmp,
+        &[
+            &["--force"][..],
+            &superseded[..],
+            &["--linked-spec", "k/gone"],
+        ]
+        .concat(),
+    );
+    assert!(err.contains("that spec does not exist"), "{err}");
+    let none = ok_json(&tmp, &["outcome", "list", "k/s"]);
+    assert_eq!(none["outcomes"].as_array().unwrap().len(), 0);
+
+    ok_json(&tmp, &["spec", "add", "k/next", "--goal", "g"]);
+    ok_json(
+        &tmp,
+        &[&superseded[..], &["--linked-spec", "k/next"]].concat(),
+    );
+    // A bare id means the same tree.
+    ok_json(
+        &tmp,
+        &[&superseded[..], &["--linked-spec", "next"]].concat(),
+    );
+    let check = ok_json(&tmp, &["check"]);
+    assert_eq!(check["warnings"], 0, "{check}");
+}
+
+/// `campaign add --blocked-by` accepts only other specs of the tree
+/// that exist or already have a campaign entry.
+#[test]
+fn test_campaign_blockers_must_exist() {
+    let tmp = estate_in_plan();
+    ok_json(&tmp, &["spec", "add", "k/first", "--goal", "g"]);
+
+    let err = err_text(
+        &tmp,
+        &[
+            "campaign",
+            "add",
+            "k",
+            "s",
+            "--blocked-by",
+            "first,gone,nope",
+        ],
+    );
+    assert!(
+        err.contains("campaign entry k/s cannot be blocked by gone, nope: no such spec or campaign entry in tree k."),
+        "{err}"
+    );
+    let err = err_text(&tmp, &["campaign", "add", "k", "s", "--blocked-by", "s"]);
+    assert!(
+        err.contains("campaign entry k/s cannot be blocked by itself"),
+        "{err}"
+    );
+    let listed = ok_json(&tmp, &["campaign", "list", "k"]);
+    assert!(!listed.to_string().contains("\"s\""), "{listed}");
+
+    // An existing spec and a planned one (backlog entry) both count.
+    ok_json(
+        &tmp,
+        &[
+            "campaign",
+            "add",
+            "k",
+            "planned",
+            "--backlog",
+            "--title",
+            "later",
+        ],
+    );
+    ok_json(
+        &tmp,
+        &["campaign", "add", "k", "s", "--blocked-by", "first,planned"],
+    );
+    let check = ok_json(&tmp, &["check"]);
+    assert_eq!(check["warnings"], 0, "{check}");
+}

@@ -102,6 +102,7 @@ fn cmd_add(
     } else {
         crate::parents::require_spec(&store, tree, spec_id)?;
     }
+    crate::link_rules::check_blocked_by(&store, tree, spec_id, blocked_by)?;
     store.append(
         crate::claim_type::ClaimType::Campaign,
         Value::Object(props),

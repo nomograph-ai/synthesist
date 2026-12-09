@@ -14,6 +14,8 @@
 //! - `duplicate_head`: a tree name or spec path has several live heads.
 //! - `unstarted_session`: a session wrote claims without ever being
 //!   started.
+//! - `dangling_link`: an outcome's linked spec or a campaign entry's
+//!   blocker does not exist.
 //! - `orphan_tree` / `orphan_spec`: live claims name a tree with no Tree
 //!   claim, or a spec with no Spec claim.
 
@@ -35,6 +37,21 @@ pub fn check_history(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> 
     orphans(store, issues)?;
     duplicate_heads(store, issues)?;
     unstarted_sessions(store, issues)?;
+    for (kind, path, target) in crate::link_rules::dangling(store)? {
+        let field = if kind == "outcome" {
+            "linked_spec"
+        } else {
+            "blocked_by"
+        };
+        issues.push(json!({
+            "level": "warn",
+            "kind": "dangling_link",
+            "claim_type": kind,
+            "message": format!(
+                "{kind} for {path} names {target} in {field}, but no such spec exists"
+            ),
+        }));
+    }
     Ok(())
 }
 
@@ -527,6 +544,47 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .starts_with("session ghost (user:local:test:ghost) wrote 2 claim(s)")
+        );
+    }
+
+    #[test]
+    fn flags_links_to_specs_that_do_not_exist() {
+        let (_dir, mut store) = store();
+        parents(&mut store);
+        store
+            .append(
+                ClaimType::Outcome,
+                json!({"tree": "k", "spec": "s", "status": "superseded_by",
+                       "linked_spec": "k/gone", "date": "2026-01-01"}),
+                None,
+            )
+            .unwrap();
+        store
+            .append(
+                ClaimType::Campaign,
+                json!({"tree": "k", "spec": "s", "kind": "active",
+                       "blocked_by": ["later", "nowhere"]}),
+                None,
+            )
+            .unwrap();
+        // `later` is planned: it has a backlog entry.
+        store
+            .append(
+                ClaimType::Campaign,
+                json!({"tree": "k", "spec": "later", "kind": "backlog", "title": "t"}),
+                None,
+            )
+            .unwrap();
+        let mut issues = Vec::new();
+        check_history(&store, &mut issues).unwrap();
+        assert_eq!(kinds(&issues), ["dangling_link"; 2], "{issues:?}");
+        assert_eq!(
+            issues[0]["message"],
+            "campaign for k/s names k/nowhere in blocked_by, but no such spec exists"
+        );
+        assert_eq!(
+            issues[1]["message"],
+            "outcome for k/s names k/gone in linked_spec, but no such spec exists"
         );
     }
 

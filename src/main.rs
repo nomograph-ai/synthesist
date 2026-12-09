@@ -20,6 +20,7 @@ mod cmd_tree;
 mod dep_rules;
 mod history_check;
 mod integrity;
+mod link_rules;
 mod migrations;
 mod output;
 mod overlay;
