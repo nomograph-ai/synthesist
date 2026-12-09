@@ -57,9 +57,10 @@ Consumers route through the public API.
   derived projection of the log union; rebuilt when `heads` shows the
   logs changed. Replaces the v2 SQLite view and the v3-alpha Oxigraph
   engine.
-- `heads` -- staleness signal: hashes the asserter directory names and
-  per-file line counts so `Gamma::sync` skips a rebuild when the logs
-  are unchanged.
+- `heads` -- staleness signal: a per-log record (indexed length,
+  blake3 prefix hash, file metadata) stored in the index, so
+  `Gamma::sync` skips a rebuild when the logs are unchanged and can
+  report which logs were added, removed, rewritten or appended to.
 - `jsonld` -- the compact JSON-LD on-disk form: base @context body,
   envelope helpers, asserter-IRI handling.
 - `asserter` -- asserter id parsing and the per-asserter directory name

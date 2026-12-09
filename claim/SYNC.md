@@ -39,9 +39,11 @@ already asserted locally so other peers can pull them.
 ## Heads-driven index rebuild
 
 The gamma index (`claims/_view.gamma`) is a derived projection of the log
-union. It is rebuilt only when the logs change, detected by a cheap heads
-signal: a hash over the sorted asserter directory names and their
-per-file line counts.
+union. It is rebuilt only when the logs change, detected by a per-log
+signal stored in the index: each log's indexed length and blake3 prefix
+hash plus its file metadata (length, mtime, ctime, inode). A log whose
+metadata is unchanged is not read; any other log is hashed to tell
+"unchanged", "appended" and "rewritten" apart (see `heads.rs`).
 
 1. **Git fetch and merge.** `git pull` brings in every new and extended
    `claims/<asserter>/log.jsonl` that landed while you were away. These
