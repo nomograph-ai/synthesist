@@ -13,6 +13,14 @@ members = ["claim"]
 opt-level = 3
 lto = "thin"
 
+# The test suite runs the CLI from a dev build and times index updates
+# against warm reads (tests/substrate_read_after_write.rs). Unoptimised
+# redb makes a database open, a compaction and a close cost tens of
+# milliseconds each, which no release build pays; optimise it in dev
+# builds too (its debug assertions stay on).
+[profile.dev.package.redb]
+opt-level = 3
+
 [package]
 name = "nomograph-synthesist"
 version = "3.0.1"
