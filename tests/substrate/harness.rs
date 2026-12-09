@@ -77,10 +77,10 @@ impl Estate {
     }
 
     pub fn index_path(&self) -> PathBuf {
-        self.claims().join("_view.gamma")
+        self.claims().join("_view2.gamma")
     }
 
-    /// Size of `claims/_view.gamma` in bytes (0 if absent).
+    /// Size of `claims/_view2.gamma` in bytes (0 if absent).
     pub fn index_bytes(&self) -> u64 {
         std::fs::metadata(self.index_path())
             .map(|m| m.len())
@@ -101,6 +101,13 @@ pub struct CmdResult {
     pub ok: bool,
     /// Failed with redb's "Database already open" lock error.
     pub db_open: bool,
+    /// Index rebuilds this process ran (`nomograph-index: rebuild`
+    /// trace lines; every harness command runs with
+    /// `NOMOGRAPH_INDEX_TRACE=1`).
+    pub rebuilds: usize,
+    /// Times this process waited for another's rebuild and reused it
+    /// instead of rebuilding (`nomograph-index: reuse`).
+    pub reuses: usize,
     pub ms: f64,
     pub stdout: String,
     pub stderr: String,
@@ -111,10 +118,23 @@ impl CmdResult {
         serde_json::from_str(self.stdout.trim()).unwrap_or(Value::Null)
     }
 
-    /// First stderr line, for reports.
+    /// First stderr line that is not an index trace line, for reports.
     pub fn err_line(&self) -> String {
-        self.stderr.lines().next().unwrap_or("").to_string()
+        self.stderr
+            .lines()
+            .find(|l| !l.starts_with(TRACE_PREFIX))
+            .unwrap_or("")
+            .to_string()
     }
+}
+
+/// Prefix of the substrate's index trace lines on stderr.
+pub const TRACE_PREFIX: &str = "nomograph-index:";
+
+/// Number of `nomograph-index: <event>` trace lines in `stderr`.
+pub fn trace_count(stderr: &str, event: &str) -> usize {
+    let tag = format!("{TRACE_PREFIX} {event} ");
+    stderr.lines().filter(|l| l.starts_with(&tag)).count()
 }
 
 /// Elapsed milliseconds since `t`.
@@ -124,14 +144,29 @@ pub fn ms(t: Instant) -> f64 {
 
 /// Run `synthesist --data-dir <data_dir> [--session s] <args>`.
 pub fn run(data_dir: &Path, session: Option<&str>, args: &[&str]) -> CmdResult {
+    run_env(data_dir, session, args, &[])
+}
+
+/// [`run`] with extra environment variables.
+pub fn run_env(
+    data_dir: &Path,
+    session: Option<&str>,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> CmdResult {
     let mut cmd = Command::new(bin());
     cmd.current_dir(data_dir)
         .env_remove("SYNTHESIST_DIR")
         .env_remove("SYNTHESIST_SESSION")
+        .env_remove("NOMOGRAPH_INDEX_WAIT_MS")
+        .env("NOMOGRAPH_INDEX_TRACE", "1")
         .env("SYNTHESIST_OFFLINE", "1")
         .env("USER", estate::USER)
         .arg("--data-dir")
         .arg(data_dir);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
     if let Some(s) = session {
         cmd.arg("--session").arg(s);
     }
@@ -154,6 +189,8 @@ pub fn run(data_dir: &Path, session: Option<&str>, args: &[&str]) -> CmdResult {
             .join(" "),
         ok,
         db_open: !ok && is_db_open(&stderr),
+        rebuilds: trace_count(&stderr, "rebuild"),
+        reuses: trace_count(&stderr, "reuse"),
         ms: elapsed,
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr,
@@ -200,6 +237,8 @@ pub fn summarize(rs: &[CmdResult]) -> Value {
         "failed": failed,
         "db_already_open": db_open,
         "other_failures": failed - db_open,
+        "rebuilds": rs.iter().map(|r| r.rebuilds).sum::<usize>(),
+        "reuses": rs.iter().map(|r| r.reuses).sum::<usize>(),
         "p50_ms": r1(pct(&lat, 50.0)),
         "p95_ms": r1(pct(&lat, 95.0)),
         "max_ms": r1(pct(&lat, 100.0)),

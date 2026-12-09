@@ -108,13 +108,22 @@ impl EstateParams {
         }
     }
 
-    /// Preset named by `SUBSTRATE_ESTATE` (default `small`).
+    /// Preset named by `SUBSTRATE_ESTATE` (default `small`), with at
+    /// least `SUBSTRATE_N` storm slots (extra slots are generated after
+    /// everything else, so the rest of the estate is unchanged).
     pub fn from_env() -> Self {
-        Self::preset(
+        let mut p = Self::preset(
             std::env::var("SUBSTRATE_ESTATE")
                 .as_deref()
                 .unwrap_or("small"),
-        )
+        );
+        if let Some(n) = std::env::var("SUBSTRATE_N")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            p.storm_slots = p.storm_slots.max(n);
+        }
+        p
     }
 }
 
