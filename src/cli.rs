@@ -401,7 +401,8 @@ pub enum TaskCmd {
         /// Task ID (e.g. "t1").
         task_id: String,
     },
-    /// Update task summary, description, files, or dependencies.
+    /// Update task summary, description, files, or dependencies. Refused
+    /// on done and cancelled tasks.
     Update {
         /// Path in tree/spec format.
         tree_spec: String,
@@ -441,7 +442,9 @@ pub enum TaskCmd {
         #[arg(long)]
         skip_verify: bool,
     },
-    /// Reset orphaned task: in_progress -> pending. For crash recovery.
+    /// Reset a task: in_progress, blocked or waiting -> pending, clearing
+    /// the owner. With no task named, resets every in_progress task the
+    /// session owns (crash recovery).
     Reset {
         /// Path in tree/spec format (omit for --session bulk reset).
         tree_spec: Option<String>,
@@ -454,14 +457,15 @@ pub enum TaskCmd {
         #[arg(long)]
         reason: Option<String>,
     },
-    /// Block a task: pending or in_progress -> blocked.
+    /// Block a task: pending, in_progress or waiting -> blocked.
     Block {
         /// Path in tree/spec format.
         tree_spec: String,
         /// Task ID.
         task_id: String,
     },
-    /// Set a task to waiting with a reason.
+    /// Set a task to waiting with a reason: pending, in_progress or
+    /// blocked -> waiting.
     Wait {
         /// Path in tree/spec format.
         tree_spec: String,
@@ -471,7 +475,7 @@ pub enum TaskCmd {
         #[arg(long)]
         reason: String,
     },
-    /// Cancel a task. Cannot cancel done tasks.
+    /// Cancel a task: any status except done and cancelled, which are final.
     Cancel {
         /// Path in tree/spec format.
         tree_spec: String,

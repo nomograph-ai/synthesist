@@ -26,6 +26,7 @@ mod skill;
 mod store;
 mod surface;
 mod task_read;
+mod task_rules;
 mod task_table;
 mod validation;
 mod wire_format;

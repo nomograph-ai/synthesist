@@ -13,7 +13,35 @@ use serde_json::{Value, json};
 use crate::cli::TaskCmd;
 use crate::store::{SynthStore, bare_props, json_out, parse_tree_spec};
 use crate::task_read::{find_task, live_tasks};
+use crate::task_rules::{self, TaskAction};
 use crate::wire_format as wf;
+
+/// Load the live head of a task and check that `action` may act on it
+/// (see `crate::task_rules`). Every writing task command starts here.
+fn load_for(
+    store: &SynthStore,
+    tree: &str,
+    spec: &str,
+    task_id: &str,
+    action: TaskAction,
+) -> Result<(String, Value)> {
+    let (prior_id, props) = find_task(store, tree, spec, task_id)?.with_context(|| {
+        format!(
+            "task {tree}/{spec}/{task_id} not found; \
+             list tasks with `synthesist task list {tree}/{spec}`"
+        )
+    })?;
+    let status = props.get("status").and_then(|v| v.as_str()).unwrap_or("");
+    task_rules::check_transition(&format!("{tree}/{spec}/{task_id}"), status, action)?;
+    Ok((prior_id, props))
+}
+
+/// Set the status `action` results in, if it changes the status.
+fn apply_status(props: &mut Value, action: TaskAction) {
+    if let Some(status) = action.resulting_status() {
+        props["status"] = json!(status);
+    }
+}
 
 pub fn run(cmd: &TaskCmd, session: &Option<String>) -> Result<()> {
     match cmd {
@@ -97,7 +125,7 @@ pub fn run(cmd: &TaskCmd, session: &Option<String>) -> Result<()> {
         ),
         TaskCmd::Block { tree_spec, task_id } => {
             let (tree, spec) = parse_tree_spec(tree_spec)?;
-            cmd_task_status_transition(&tree, &spec, task_id, "blocked", None, session)
+            cmd_task_status_transition(&tree, &spec, task_id, TaskAction::Block, None, session)
         }
         TaskCmd::Wait {
             tree_spec,
@@ -109,7 +137,7 @@ pub fn run(cmd: &TaskCmd, session: &Option<String>) -> Result<()> {
                 &tree,
                 &spec,
                 task_id,
-                "waiting",
+                TaskAction::Wait,
                 Some(("wait_reason", reason.as_str())),
                 session,
             )
@@ -121,7 +149,14 @@ pub fn run(cmd: &TaskCmd, session: &Option<String>) -> Result<()> {
         } => {
             let (tree, spec) = parse_tree_spec(tree_spec)?;
             let reason_pair = reason.as_deref().map(|r| ("failure_note", r));
-            cmd_task_status_transition(&tree, &spec, task_id, "cancelled", reason_pair, session)
+            cmd_task_status_transition(
+                &tree,
+                &spec,
+                task_id,
+                TaskAction::Cancel,
+                reason_pair,
+                session,
+            )
         }
         TaskCmd::Ready { tree_spec } => {
             let (tree, spec) = parse_tree_spec(tree_spec)?;
@@ -224,16 +259,8 @@ fn cmd_task_show(tree: &str, spec: &str, task_id: &str) -> Result<()> {
 
 fn cmd_task_claim(tree: &str, spec: &str, task_id: &str, session: &Option<String>) -> Result<()> {
     let mut store = SynthStore::discover_for(session)?;
-    let (prior_id, mut props) = find_task(&store, tree, spec, task_id)?
-        .with_context(|| format!("task {tree}/{spec}/{task_id} not found"))?;
-    let status = props
-        .get("status")
-        .and_then(|v| v.as_str())
-        .unwrap_or("pending");
-    if status != "pending" {
-        bail!("task {tree}/{spec}/{task_id} status is {status}; cannot claim (must be pending)");
-    }
-    props["status"] = json!("in_progress");
+    let (prior_id, mut props) = load_for(&store, tree, spec, task_id, TaskAction::Claim)?;
+    apply_status(&mut props, TaskAction::Claim);
     let owner = session
         .clone()
         .unwrap_or_else(|| std::env::var("USER").unwrap_or_else(|_| "unknown".into()));
@@ -250,8 +277,7 @@ fn cmd_task_done(
     session: &Option<String>,
 ) -> Result<()> {
     let mut store = SynthStore::discover_for(session)?;
-    let (prior_id, mut props) = find_task(&store, tree, spec, task_id)?
-        .with_context(|| format!("task {tree}/{spec}/{task_id} not found"))?;
+    let (prior_id, mut props) = load_for(&store, tree, spec, task_id, TaskAction::Done)?;
     if !skip_verify
         && let Some(acceptance) = props.get("acceptance").and_then(|v| v.as_array()).cloned()
     {
@@ -276,7 +302,7 @@ fn cmd_task_done(
             }
         }
     }
-    props["status"] = json!("done");
+    apply_status(&mut props, TaskAction::Done);
     store.append(ClaimType::Task, props.clone(), Some(prior_id))?;
     json_out(&props)
 }
@@ -285,14 +311,13 @@ fn cmd_task_status_transition(
     tree: &str,
     spec: &str,
     task_id: &str,
-    new_status: &str,
+    action: TaskAction,
     extra_field: Option<(&str, &str)>,
     session: &Option<String>,
 ) -> Result<()> {
     let mut store = SynthStore::discover_for(session)?;
-    let (prior_id, mut props) = find_task(&store, tree, spec, task_id)?
-        .with_context(|| format!("task {tree}/{spec}/{task_id} not found"))?;
-    props["status"] = json!(new_status);
+    let (prior_id, mut props) = load_for(&store, tree, spec, task_id, action)?;
+    apply_status(&mut props, action);
     if let Some((k, v)) = extra_field {
         props[k] = json!(v);
     }
@@ -425,6 +450,12 @@ fn cmd_task_update(
                  list tasks with `synthesist task list {tree}/{spec}`"
             )
         })?;
+    let status = props.get("status").and_then(|v| v.as_str()).unwrap_or("");
+    task_rules::check_transition(
+        &format!("{tree}/{spec}/{task_id}"),
+        status,
+        TaskAction::Update,
+    )?;
 
     let mut warnings: Vec<String> = Vec::new();
 
@@ -575,7 +606,11 @@ fn cmd_task_reset(
 ) -> Result<()> {
     let mut store = SynthStore::discover_for(session)?;
 
-    if let Some(owner_id) = bulk_session {
+    // The global `--session` and this subcommand's `--session` are one
+    // clap value, so `bulk_session` is set on every attributed call.
+    // Positional arguments therefore decide: with a task named, reset
+    // that task; with none, reset everything the session owns.
+    if let (None, None, Some(owner_id)) = (tree_spec, task_id, bulk_session) {
         // Find live (tree, spec, id) tuples whose owner is `owner_id`
         // and status is `in_progress`. Then reset each via the
         // single-task path.
@@ -595,12 +630,12 @@ fn cmd_task_reset(
             }
             targets.push((t.to_string(), s.to_string(), i.to_string()));
         }
+        targets.sort();
 
         let mut reset: Vec<Value> = Vec::new();
         for (t, s, i) in targets {
-            let (prior_id, mut props) = find_task(&store, &t, &s, &i)?
-                .with_context(|| format!("task {t}/{s}/{i} not found mid-reset"))?;
-            props["status"] = json!("pending");
+            let (prior_id, mut props) = load_for(&store, &t, &s, &i, TaskAction::Reset)?;
+            apply_status(&mut props, TaskAction::Reset);
             if let Some(map) = props.as_object_mut() {
                 map.remove("owner");
             }
@@ -626,9 +661,8 @@ fn cmd_task_reset(
         )
     })?;
     let (tree, spec) = parse_tree_spec(tree_spec)?;
-    let (prior_id, mut props) = find_task(&store, &tree, &spec, task_id)?
-        .with_context(|| format!("task {tree}/{spec}/{task_id} not found"))?;
-    props["status"] = json!("pending");
+    let (prior_id, mut props) = load_for(&store, &tree, &spec, task_id, TaskAction::Reset)?;
+    apply_status(&mut props, TaskAction::Reset);
     if let Some(map) = props.as_object_mut() {
         map.remove("owner");
     }
@@ -660,12 +694,7 @@ fn cmd_task_acceptance(
     }
 
     let mut store = SynthStore::discover_for(session)?;
-    let (prior_id, mut props) = find_task(&store, tree, spec, task_id)?.with_context(|| {
-        format!(
-            "task {tree}/{spec}/{task_id} not found; \
-                 list tasks with `synthesist task list {tree}/{spec}`"
-        )
-    })?;
+    let (prior_id, mut props) = load_for(&store, tree, spec, task_id, TaskAction::Acceptance)?;
 
     let mut acceptance = props
         .get("acceptance")

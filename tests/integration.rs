@@ -749,3 +749,177 @@ fn test_task_list_human_prints_a_table() {
     assert!(serde_json::from_str::<serde_json::Value>(&all).is_err());
     assert_eq!(table(&["--active"]).lines().count(), 2);
 }
+
+// -----------------------------------------------------------------------------
+// Task status transitions (enforcement t5)
+// -----------------------------------------------------------------------------
+
+/// A fresh estate holding task `k/s/t1` in `status`. Setup and the
+/// command under test run with `--force`, which lifts the phase gates
+/// but never the transition table.
+fn estate_with_task_in(status: &str) -> TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    synth(&tmp).args(["init"]).assert().success();
+    synth(&tmp)
+        .args(["session", "start", "s1"])
+        .assert()
+        .success();
+    ok_json(&tmp, &["--force", "tree", "add", "k", "--description", "d"]);
+    ok_json(&tmp, &["--force", "spec", "add", "k/s", "--goal", "g"]);
+    ok_json(&tmp, &["--force", "task", "add", "k/s", "work"]);
+    let steps: &[&[&str]] = match status {
+        "pending" => &[],
+        "in_progress" => &[&["claim"]],
+        "done" => &[&["claim"], &["done"]],
+        "blocked" => &[&["block"]],
+        "waiting" => &[&["wait", "--reason", "r"]],
+        "cancelled" => &[&["cancel"]],
+        other => panic!("unknown status {other}"),
+    };
+    for step in steps {
+        let mut args = vec!["--force", "task", step[0], "k/s", "t1"];
+        args.extend_from_slice(&step[1..]);
+        ok_json(&tmp, &args);
+    }
+    assert_eq!(
+        ok_json(&tmp, &["task", "show", "k/s", "t1"])["status"],
+        status
+    );
+    tmp
+}
+
+/// Run `task <command>` on a task in `from`. `to` is the status the
+/// command must leave it in, or `None` when the command must be
+/// refused, name the task, its status and the accepted statuses, and
+/// leave the task untouched.
+fn check_cell(command: &str, from: &str, to: Option<&str>) {
+    let tmp = estate_with_task_in(from);
+    let mut args = vec!["--force", "task", command, "k/s", "t1"];
+    args.extend_from_slice(match command {
+        "wait" => &["--reason", "again"],
+        "update" => &["--summary", "reworded"],
+        "acceptance" => &["--criterion", "c", "--verify", "true"],
+        _ => &[],
+    });
+    match to {
+        Some(expected) => {
+            ok_json(&tmp, &args);
+            assert_eq!(
+                ok_json(&tmp, &["task", "show", "k/s", "t1"])["status"],
+                expected
+            );
+        }
+        None => {
+            let before = ok_json(&tmp, &["task", "show", "k/s", "t1"]);
+            let err = err_text(&tmp, &args);
+            let prefix = format!("task k/s/t1 is {from}; `task {command}` is accepted only from: ");
+            assert!(err.contains(&prefix), "{err}");
+            assert!(!err.contains(&format!("from: {from}")), "{err}");
+            assert_eq!(ok_json(&tmp, &["task", "show", "k/s", "t1"]), before);
+        }
+    }
+}
+
+/// One test per cell of the command-by-status matrix.
+macro_rules! transition_cells {
+    ($($name:ident: $command:literal from $from:literal => $to:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                check_cell($command, $from, $to);
+            }
+        )*
+    };
+}
+
+transition_cells! {
+    claim_from_pending: "claim" from "pending" => Some("in_progress");
+    claim_from_in_progress: "claim" from "in_progress" => None;
+    claim_from_done: "claim" from "done" => None;
+    claim_from_blocked: "claim" from "blocked" => None;
+    claim_from_waiting: "claim" from "waiting" => None;
+    claim_from_cancelled: "claim" from "cancelled" => None;
+
+    done_from_pending: "done" from "pending" => None;
+    done_from_in_progress: "done" from "in_progress" => Some("done");
+    done_from_done: "done" from "done" => None;
+    done_from_blocked: "done" from "blocked" => None;
+    done_from_waiting: "done" from "waiting" => None;
+    done_from_cancelled: "done" from "cancelled" => None;
+
+    reset_from_pending: "reset" from "pending" => None;
+    reset_from_in_progress: "reset" from "in_progress" => Some("pending");
+    reset_from_done: "reset" from "done" => None;
+    reset_from_blocked: "reset" from "blocked" => Some("pending");
+    reset_from_waiting: "reset" from "waiting" => Some("pending");
+    reset_from_cancelled: "reset" from "cancelled" => None;
+
+    block_from_pending: "block" from "pending" => Some("blocked");
+    block_from_in_progress: "block" from "in_progress" => Some("blocked");
+    block_from_done: "block" from "done" => None;
+    block_from_blocked: "block" from "blocked" => None;
+    block_from_waiting: "block" from "waiting" => Some("blocked");
+    block_from_cancelled: "block" from "cancelled" => None;
+
+    wait_from_pending: "wait" from "pending" => Some("waiting");
+    wait_from_in_progress: "wait" from "in_progress" => Some("waiting");
+    wait_from_done: "wait" from "done" => None;
+    wait_from_blocked: "wait" from "blocked" => Some("waiting");
+    wait_from_waiting: "wait" from "waiting" => None;
+    wait_from_cancelled: "wait" from "cancelled" => None;
+
+    cancel_from_pending: "cancel" from "pending" => Some("cancelled");
+    cancel_from_in_progress: "cancel" from "in_progress" => Some("cancelled");
+    cancel_from_done: "cancel" from "done" => None;
+    cancel_from_blocked: "cancel" from "blocked" => Some("cancelled");
+    cancel_from_waiting: "cancel" from "waiting" => Some("cancelled");
+    cancel_from_cancelled: "cancel" from "cancelled" => None;
+
+    update_from_pending: "update" from "pending" => Some("pending");
+    update_from_in_progress: "update" from "in_progress" => Some("in_progress");
+    update_from_done: "update" from "done" => None;
+    update_from_blocked: "update" from "blocked" => Some("blocked");
+    update_from_waiting: "update" from "waiting" => Some("waiting");
+    update_from_cancelled: "update" from "cancelled" => None;
+
+    acceptance_from_pending: "acceptance" from "pending" => Some("pending");
+    acceptance_from_in_progress: "acceptance" from "in_progress" => Some("in_progress");
+    acceptance_from_done: "acceptance" from "done" => None;
+    acceptance_from_blocked: "acceptance" from "blocked" => Some("blocked");
+    acceptance_from_waiting: "acceptance" from "waiting" => Some("waiting");
+    acceptance_from_cancelled: "acceptance" from "cancelled" => None;
+}
+
+/// `task reset <tree/spec> <id>` resets that task and no other, and a
+/// bare `task reset` (no task named) still resets everything the
+/// session owns that is in progress.
+#[test]
+fn test_reset_single_task_and_bulk_by_session() {
+    let tmp = estate_with_task_in("in_progress");
+    ok_json(&tmp, &["--force", "task", "add", "k/s", "second"]);
+    ok_json(&tmp, &["--force", "task", "claim", "k/s", "t2"]);
+    ok_json(&tmp, &["--force", "task", "add", "k/s", "third"]);
+    ok_json(&tmp, &["--force", "task", "claim", "k/s", "t3"]);
+
+    let one = ok_json(&tmp, &["--force", "task", "reset", "k/s", "t1"]);
+    assert_eq!(one["id"], "t1");
+    assert_eq!(one["status"], "pending");
+    assert_eq!(
+        ok_json(&tmp, &["task", "show", "k/s", "t2"])["status"],
+        "in_progress"
+    );
+
+    let bulk = ok_json(&tmp, &["--force", "task", "reset", "--reason", "crash"]);
+    let ids: Vec<&str> = bulk["reset"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["t2", "t3"]);
+    for id in ["t2", "t3"] {
+        let t = ok_json(&tmp, &["task", "show", "k/s", id]);
+        assert_eq!(t["status"], "pending");
+        assert!(t.get("owner").is_none());
+    }
+}
