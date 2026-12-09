@@ -134,7 +134,7 @@ fn rebuild_lock_wait_times_out_with_a_clear_error() {
 
     let e = Estate::from_env();
     // No index yet: the first read must rebuild, so it needs the lock.
-    let lock_path = e.claims().join("_view2.gamma.lock");
+    let lock_path = e.claims().join("_index.gamma.lock");
     let mut lock = std::fs::OpenOptions::new()
         .read(true)
         .write(true)

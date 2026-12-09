@@ -11,7 +11,7 @@ checkout. No CLI change and no change to the claim-log format.
   agents working at once 108 of 126 commands failed, and every command
   failed while one long-lived process held the index. Readers now open
   the index read-only and share it; a stale index is rebuilt by one
-  process (serialised by `claims/_view2.gamma.lock`) while the others
+  process (serialised by `claims/_index.gamma.lock`) while the others
   wait for it and reuse it; a rebuild publishes by rename, so it never
   waits for readers and readers never wait for it. A command never
   answers from an index older than the logs it could see when it
@@ -35,7 +35,7 @@ checkout. No CLI change and no change to the claim-log format.
   and renames it over the index.
 
 ### Changed
-- The index file is now `claims/_view2.gamma` (plus `.lock` and
+- The index file is now `claims/_index.gamma` (plus `.lock` and
   `.tmp-*` rebuild files, all gitignored). Binaries up to 3.0.1 keep
   using `claims/_view.gamma` with exclusive opens and in-place
   rebuilds; the new protocol uses its own file so old and new binaries

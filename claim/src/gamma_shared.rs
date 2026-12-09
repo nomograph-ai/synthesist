@@ -417,8 +417,8 @@ mod tests {
     #[test]
     fn lock_path_appends_suffix() {
         assert_eq!(
-            lock_path(Path::new("/x/claims/_view2.gamma")),
-            PathBuf::from("/x/claims/_view2.gamma.lock")
+            lock_path(Path::new("/x/claims/_index.gamma")),
+            PathBuf::from("/x/claims/_index.gamma.lock")
         );
     }
 
@@ -454,7 +454,7 @@ mod tests {
     #[test]
     fn rebuild_lock_wait_times_out_naming_the_holder() {
         let tmp = TempDir::new().unwrap();
-        let index = tmp.path().join("_view2.gamma");
+        let index = tmp.path().join("_index.gamma");
         let _held = RebuildLock::acquire(&index, LONG).unwrap();
         let t = Instant::now();
         let err = RebuildLock::acquire(&index, SHORT)
@@ -473,7 +473,7 @@ mod tests {
     #[test]
     fn read_only_open_times_out_while_held_for_writing() {
         let tmp = TempDir::new().unwrap();
-        let index = tmp.path().join("_view2.gamma");
+        let index = tmp.path().join("_index.gamma");
         let writer = Database::create(&index).unwrap();
         let err = match open_read_only(&index, SHORT) {
             Err(e) => e.to_string(),
@@ -493,7 +493,7 @@ mod tests {
     #[test]
     fn read_only_open_waits_for_a_brief_writer() {
         let tmp = TempDir::new().unwrap();
-        let index = tmp.path().join("_view2.gamma");
+        let index = tmp.path().join("_index.gamma");
         let writer = Database::create(&index).unwrap();
         let release = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
@@ -510,7 +510,7 @@ mod tests {
     fn readers_share_and_a_rebuild_does_not_need_their_lock() {
         let tmp = TempDir::new().unwrap();
         let claims = tmp.path();
-        let index = claims.join("_view2.gamma");
+        let index = claims.join("_index.gamma");
         let w = LogWriter::new(claims).unwrap();
         w.append(A, &claim("a")).unwrap();
         let (r1, built) = open_current_with(&index, claims, LONG).unwrap();
@@ -529,7 +529,7 @@ mod tests {
     fn waiter_reuses_a_rebuild_that_covers_its_snapshot() {
         let tmp = TempDir::new().unwrap();
         let claims = tmp.path().to_path_buf();
-        let index = claims.join("_view2.gamma");
+        let index = claims.join("_index.gamma");
         LogWriter::new(&claims)
             .unwrap()
             .append(A, &claim("a"))
@@ -555,7 +555,7 @@ mod tests {
     fn waiter_rebuilds_when_the_finished_rebuild_is_older_than_its_snapshot() {
         let tmp = TempDir::new().unwrap();
         let claims = tmp.path().to_path_buf();
-        let index = claims.join("_view2.gamma");
+        let index = claims.join("_index.gamma");
         let w = LogWriter::new(&claims).unwrap();
         w.append(A, &claim("a")).unwrap();
         let lock = RebuildLock::acquire(&index, LONG).unwrap();
@@ -583,7 +583,7 @@ mod tests {
     fn unusable_index_is_rebuilt() {
         let tmp = TempDir::new().unwrap();
         let claims = tmp.path();
-        let index = claims.join("_view2.gamma");
+        let index = claims.join("_index.gamma");
         LogWriter::new(claims)
             .unwrap()
             .append(A, &claim("a"))
