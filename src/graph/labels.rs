@@ -22,8 +22,11 @@ pub fn status_glyph(status: &str) -> &'static str {
     }
 }
 
-/// `in_progress` -> `in progress`.
+/// `in_progress` -> `in progress`; the empty status -> `no status`.
 pub fn status_word(status: &str) -> String {
+    if status.is_empty() {
+        return "no status".to_string();
+    }
     status.replace('_', " ")
 }
 
