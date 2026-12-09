@@ -1,8 +1,9 @@
 //! Log union -> typed live records, with the dirty-data rules applied.
 //!
-//! Reads straight from the per-asserter logs via
-//! [`nomograph_claim::log::LogReader`]; the gamma index is never opened
-//! (it takes an exclusive lock and rebuilds after any write). Liveness is
+//! Reads straight from the per-asserter logs (the same sources and line
+//! rule as [`nomograph_claim::log::LogReader`], see [`load_dir`]); the
+//! gamma index is never opened (it takes an exclusive lock and rebuilds
+//! after any write). Liveness is
 //! an in-memory anti-join: a claim is live when no claim in the union
 //! names its `@id` in `synthesist:supersedes`.
 //!
@@ -11,7 +12,7 @@
 //! without touching disk.
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use serde_json::Value;
@@ -25,44 +26,114 @@ pub struct LoadStats {
     /// Parsed claims across the log union (every type, live or not).
     pub claims: usize,
     pub unparsed_lines: usize,
+    /// Logs that could not be opened or read to the end.
+    pub unreadable_logs: usize,
 }
 
 /// Stream every log under `claims_dir` into typed live records. Lines
-/// that fail to parse (bad JSON, missing `@id`, unreadable bytes, git
-/// conflict markers) are counted, not dropped silently.
+/// that fail to parse (bad JSON, missing `@id`, invalid UTF-8, git
+/// conflict markers) are counted, not dropped silently; a log that
+/// cannot be opened or read (permissions, I/O error, a directory named
+/// `log.jsonl`) is counted in `unreadable_logs` and the remaining logs
+/// are still read.
+///
+/// The sources are the ones the substrate's `LogReader` reads, in the
+/// same order (`genesis.jsonld`, then `<asserter>/log.jsonl` for every
+/// direct child directory not starting with `_` or `.`, sorted), and a
+/// line is a claim under the same rule (JSON with a string `@id`). The
+/// substrate's iterator is not used here because it silently skips a
+/// log it fails to open, and a persistent read error (e.g. `log.jsonl`
+/// being a directory) makes it return the same error forever without
+/// advancing, so a caller can neither finish nor skip just that log.
 pub fn load_dir(claims_dir: &Path) -> Result<(Records, LoadStats)> {
-    let reader = nomograph_claim::log::LogReader::new(claims_dir)?;
     let mut collector = Collector::default();
-    let mut stats = LoadStats {
-        asserters: count_asserters(claims_dir),
-        ..LoadStats::default()
-    };
-    for item in reader.iter_claims() {
-        match item {
-            Ok(c) => {
-                stats.claims += 1;
-                collector.push(c.raw);
+    let mut stats = LoadStats::default();
+    for (path, is_asserter) in log_sources(claims_dir) {
+        let mut claims = 0usize;
+        let res = read_log(&path, &mut |raw| {
+            claims += 1;
+            collector.push(raw);
+        });
+        stats.claims += claims;
+        match res {
+            Ok(unparsed) => {
+                stats.unparsed_lines += unparsed;
+                stats.asserters += usize::from(is_asserter);
             }
-            Err(_) => stats.unparsed_lines += 1,
+            Err(unparsed) => {
+                stats.unparsed_lines += unparsed;
+                stats.unreadable_logs += 1;
+            }
         }
     }
     Ok((collector.finish(), stats))
 }
 
-/// Count asserter logs with the same rule the substrate's reader uses:
-/// direct child dirs not starting with `_` or `.` that hold `log.jsonl`.
-fn count_asserters(claims_dir: &Path) -> usize {
+/// Log files in the substrate's read order; `true` marks an asserter
+/// log (as opposed to the top-level `genesis.jsonld`).
+fn log_sources(claims_dir: &Path) -> Vec<(PathBuf, bool)> {
+    let mut out = Vec::new();
+    let genesis = claims_dir.join("genesis.jsonld");
+    if genesis.exists() {
+        out.push((genesis, false));
+    }
     let Ok(entries) = std::fs::read_dir(claims_dir) else {
-        return 0;
+        return out;
     };
-    entries
+    let mut dirs: Vec<PathBuf> = entries
         .filter_map(|e| e.ok())
-        .filter(|e| {
-            let name = e.file_name();
-            let name = name.to_string_lossy();
-            !name.starts_with('_') && !name.starts_with('.') && e.path().join("log.jsonl").is_file()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .filter(|p| {
+            p.file_name().is_some_and(|n| {
+                let n = n.to_string_lossy();
+                !n.starts_with('_') && !n.starts_with('.')
+            })
         })
-        .count()
+        .collect();
+    dirs.sort();
+    for d in dirs {
+        let log = d.join("log.jsonl");
+        if log.exists() {
+            out.push((log, true));
+        }
+    }
+    out
+}
+
+/// Feed each claim in one log to `sink`. Returns the count of unparsed
+/// lines, as `Err` when the log could not be opened or a read failed
+/// (reading of that log stops there; claims before it are kept).
+fn read_log(path: &Path, sink: &mut dyn FnMut(Value)) -> std::result::Result<usize, usize> {
+    use std::io::BufRead;
+    let file = match std::fs::metadata(path) {
+        Ok(m) if m.is_file() => std::fs::File::open(path).map_err(|_| 0usize)?,
+        _ => return Err(0),
+    };
+    let mut reader = std::io::BufReader::new(file);
+    let mut buf = Vec::new();
+    let mut unparsed = 0usize;
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) => return Ok(unparsed),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(unparsed),
+        }
+        let Ok(line) = std::str::from_utf8(&buf) else {
+            unparsed += 1;
+            continue;
+        };
+        let line = line.trim_end_matches(['\n', '\r']);
+        if line.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Value>(line) {
+            Ok(v) if v.get("@id").is_some_and(Value::is_string) => sink(v),
+            _ => unparsed += 1,
+        }
+    }
 }
 
 /// Provenance of the live head chosen for one key.
@@ -267,9 +338,25 @@ fn meta_of(doc: &Value) -> Meta {
     }
 }
 
+/// Order two `prov:generatedAtTime` values: as instants when both parse
+/// as RFC 3339 (so offsets and fractional seconds compare correctly),
+/// otherwise as strings.
+fn cmp_generated(a: &str, b: &str) -> std::cmp::Ordering {
+    use chrono::DateTime;
+    match (
+        DateTime::parse_from_rfc3339(a),
+        DateTime::parse_from_rfc3339(b),
+    ) {
+        (Ok(x), Ok(y)) => x.cmp(&y),
+        _ => a.cmp(b),
+    }
+}
+
 /// Collapse live heads sharing a key into one record: the head with the
 /// latest `generatedAtTime` wins (tie-break: greatest claim id); when
 /// more than one head was live, every live id is kept in `meta.rivals`.
+/// The same `@id` seen more than once (a repeated line, or one line in
+/// two logs) is one claim, not a conflict.
 fn collapse<K: Ord, T>(items: Vec<(K, T)>, meta: impl Fn(&mut T) -> &mut Meta) -> Vec<T> {
     let mut groups: BTreeMap<K, Vec<T>> = BTreeMap::new();
     for (k, v) in items {
@@ -277,6 +364,8 @@ fn collapse<K: Ord, T>(items: Vec<(K, T)>, meta: impl Fn(&mut T) -> &mut Meta) -
     }
     let mut out = Vec::with_capacity(groups.len());
     for (_, mut group) in groups {
+        let mut seen = HashSet::new();
+        group.retain_mut(|t| seen.insert(iri_key(&meta(t).claim_iri).to_string()));
         let mut ids: Vec<String> = group
             .iter_mut()
             .map(|t| meta(t).claim_iri.clone())
@@ -285,9 +374,9 @@ fn collapse<K: Ord, T>(items: Vec<(K, T)>, meta: impl Fn(&mut T) -> &mut Meta) -
         let mut best = 0usize;
         for i in 1..group.len() {
             let (bm, cm) = (meta(&mut group[best]).clone(), meta(&mut group[i]).clone());
-            if (cm.generated_at.as_str(), cm.claim_iri.as_str())
-                > (bm.generated_at.as_str(), bm.claim_iri.as_str())
-            {
+            let newer = cmp_generated(&cm.generated_at, &bm.generated_at)
+                .then_with(|| cm.claim_iri.cmp(&bm.claim_iri));
+            if newer.is_gt() {
                 best = i;
             }
         }
@@ -599,6 +688,62 @@ mod tests {
             r.tasks[0].meta.rivals,
             vec!["synthesist:claim/aaaa", "synthesist:claim/bbbb"]
         );
+    }
+
+    #[test]
+    fn repeated_claim_id_is_one_claim_not_a_conflict() {
+        let a = task("aaaa", "2026-01-01T00:00:00Z", "t1", "pending", None);
+        let r = records_from_docs([a.clone(), a.clone()]);
+        assert_eq!(r.tasks.len(), 1);
+        assert!(r.tasks[0].meta.rivals.is_empty(), "same @id twice");
+        // A real rival plus a repeated line: two distinct ids, each once.
+        let b = task("bbbb", "2026-01-02T00:00:00Z", "t1", "done", None);
+        let r = records_from_docs([a.clone(), b, a]);
+        assert_eq!(
+            r.tasks[0].meta.rivals,
+            vec!["synthesist:claim/aaaa", "synthesist:claim/bbbb"]
+        );
+    }
+
+    #[test]
+    fn duplicate_heads_compare_generated_at_as_instants() {
+        // As strings "10:00+02:00" > "09:00Z", but it is the earlier instant.
+        let r = records_from_docs([
+            task("aaaa", "2026-01-01T10:00:00+02:00", "t1", "pending", None),
+            task("bbbb", "2026-01-01T09:00:00Z", "t1", "done", None),
+        ]);
+        assert_eq!(r.tasks[0].status, "done");
+        // As strings "00Z" > "00.100Z", but the fractional one is later.
+        let r = records_from_docs([
+            task("aaaa", "2026-01-01T00:00:00Z", "t1", "pending", None),
+            task("bbbb", "2026-01-01T00:00:00.100Z", "t1", "done", None),
+        ]);
+        assert_eq!(r.tasks[0].status, "done");
+        // Unparseable values fall back to string order.
+        let r = records_from_docs([
+            task("aaaa", "2026-02", "t1", "done", None),
+            task("bbbb", "2026-01", "t1", "pending", None),
+        ]);
+        assert_eq!(r.tasks[0].status, "done");
+    }
+
+    #[test]
+    fn unreadable_log_is_counted_and_other_logs_still_load() {
+        let tmp = tempfile::tempdir().unwrap();
+        let claims = tmp.path();
+        // `a` sorts first: its log.jsonl is a directory.
+        std::fs::create_dir_all(claims.join("a/log.jsonl")).unwrap();
+        std::fs::create_dir_all(claims.join("b")).unwrap();
+        let line = task("aaaa", "2026-01-01T00:00:00Z", "t1", "pending", None);
+        let mut body = format!("{line}\nnot json\n\n").into_bytes();
+        body.extend_from_slice(b"\xff\xfe\n");
+        std::fs::write(claims.join("b/log.jsonl"), body).unwrap();
+        let (r, stats) = load_dir(claims).unwrap();
+        assert_eq!(stats.unreadable_logs, 1);
+        assert_eq!(stats.asserters, 1);
+        assert_eq!(stats.claims, 1);
+        assert_eq!(stats.unparsed_lines, 2, "bad JSON and invalid UTF-8");
+        assert_eq!(r.tasks.len(), 1);
     }
 
     #[test]

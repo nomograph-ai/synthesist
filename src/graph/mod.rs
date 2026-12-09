@@ -66,6 +66,7 @@ pub fn project_dir(claims_dir: &Path, opts: &Options, filters: Value) -> Result<
         asserters: stats.asserters,
         claims: stats.claims,
         unparsed_lines: stats.unparsed_lines,
+        unreadable_logs: stats.unreadable_logs,
         ..EstateInfo::default()
     };
     Ok(project_records(records, estate, opts, filters))
