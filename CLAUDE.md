@@ -24,14 +24,17 @@ State lives in `claims/` at the repo root (created by `synthesist init`).
   and `claims/config.toml` are git-tracked. The union of the per-asserter
   logs is the source of truth.
 - `claims/_view2.gamma` is a gitignored local cache: a redb-backed typed
-  query index built from the log union. Deleting it is safe; it rebuilds
-  from the logs whenever a heads signal shows they changed. It is shared
-  by concurrent synthesist processes: commands open it read-only, one
-  process rebuilds a stale index (serialised by the gitignored
-  `_view2.gamma.lock`, published by renaming a `_view2.gamma.tmp-*`
-  file over it) while the others wait and reuse it. Waits fail after
-  30 s without progress (`NOMOGRAPH_INDEX_WAIT_MS`);
-  `NOMOGRAPH_INDEX_TRACE=1` logs rebuilds to stderr. `_view.gamma` is
+  query index built from the log union. Deleting it is safe; it is
+  brought current whenever a heads signal shows the logs changed: only
+  the new lines when logs were just appended to or added, a full rebuild
+  when a log was removed or rewritten. It is shared by concurrent
+  synthesist processes: commands open it read-only, one process updates
+  or rebuilds a stale index (serialised by the gitignored
+  `_view2.gamma.lock`; rebuilds are published by renaming a
+  `_view2.gamma.tmp-*` file over it) while the others wait and reuse
+  it. Waits fail after 30 s without progress
+  (`NOMOGRAPH_INDEX_WAIT_MS`); `NOMOGRAPH_INDEX_TRACE=1` logs rebuilds
+  and updates to stderr. `_view.gamma` is
   the pre-shared-index file used by binaries up to 3.0.1.
 
 Never read or write these files directly. All access goes through

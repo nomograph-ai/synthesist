@@ -43,8 +43,8 @@ local cache rebuilt from the union.
 | `claims/<asserter>/log.jsonl` | yes | Per-asserter append-only JSON-LD log |
 | `claims/config.toml` | yes | Schema version |
 | `claims/_view2.gamma` | no | redb gamma index (disposable cache) |
-| `claims/_view2.gamma.lock` | no | rebuild lock (flock), holder stamp |
-| `claims/_view2.gamma.tmp-*` | no | rebuild in progress (or crashed) |
+| `claims/_view2.gamma.lock` | no | update/rebuild lock (flock), holder stamp |
+| `claims/_view2.gamma.tmp-*` | no | rebuild or copy-update in progress (or crashed) |
 
 The index file name is the consumer's choice (synthesist passes
 `_view2.gamma`; binaries up to synthesist 3.0.1 used `_view.gamma`
@@ -60,44 +60,54 @@ Several processes (5-7 agents, each command a process) use one index.
 The protocol lives in `gamma_shared`; summary:
 
 - **Reads share.** The published index is opened with redb's
-  `ReadOnlyDatabase` in the default `ExclusiveWriter` mode: shared
-  byte-range locks, so readers never block each other. Nothing holds
-  the published file for writing except the refresh below.
-- **Rebuilds serialise on `<index>.lock`** (exclusive `flock` via
-  `filelock`). A rebuild builds into a temp file, closes its writable
-  handle, reopens the temp READ-ONLY and renames it over the index
-  (`gamma_file::build_and_publish`), so it never needs the old file's
-  lock and returns a handle on exactly what it built.
+  `ReadOnlyDatabase` in the `SingleWriter` concurrency mode
+  (`gamma_file::shared_builder`): shared byte-range locks, readers
+  never block each other, and each read transaction pins a snapshot
+  while the next one sees the latest commit. A `Gamma` pins one read
+  transaction per handle (until `sync`), so its queries agree. Without
+  byte-range locks (redb `Unsupported`) readers open in the default
+  exclusive mode and nothing is written in place.
+- **Updates and rebuilds serialise on `<index>.lock`** (exclusive
+  `flock` via `filelock`).
+- **Rebuild** (a log removed/rewritten, no usable index): build into a
+  temp file, close the writable handle, reopen the temp READ-ONLY and
+  rename it over the index (`gamma_file::build_and_publish`).
+- **Update** (logs only appended/added; `gamma_ingest::apply`): index
+  only the new lines. Index <= `COPY_MAX_BYTES` (24 MiB, env
+  `NOMOGRAPH_INDEX_COPY_MAX`): copy through the page cache, update the
+  copy, one fsync, rename (`gamma_file::copy_and_publish`). Larger: one
+  `SingleWriter` write transaction IN PLACE on the published file
+  (~7 fsyncs whatever the size). Equal to a full rebuild by
+  construction (`gamma_ingest` docs) and by the differential test
+  (`tests/gamma_incremental.rs`).
 - **Order of a call** (`gamma_shared::open_current`): (1) open
-  read-only (waiting only while a writer holds the file), check the
-  per-log signal; current -> serve. (2) Otherwise stat-only snapshot of
-  log lengths, wait for the rebuild lock, reopen and serve if the index
-  now covers the snapshot (someone rebuilt while we waited: no herd).
-  (3) Otherwise capture the signal, rebuild, publish, release the lock.
+  read-only, check the per-log signal; current -> serve. (2) Otherwise
+  stat-only snapshot of log lengths, wait for the lock, reopen and
+  serve if the index now covers the snapshot (no herd). (3) Otherwise
+  update if the change set is appends only, else (or if the update
+  refuses) rebuild; release the lock.
 - **Staleness guarantee:** every served handle was checked against the
-  logs after the call began, or was built from a signal captured after
-  it began; a write that returned before a command started is visible
-  to that command.
+  logs after the call began, or was built/updated from records read
+  after it began; a write that returned before a command started is
+  visible to that command.
+- **Crashes:** a dead rebuild/copy leaves a temp file (swept later);
+  a dead in-place update leaves the file unclean with no live writer,
+  which every open reports as `RepairAborted` -> `Unusable` -> rebuild.
 - **Refreshed records** (racy-window logs re-confirmed by content) are
-  written back only by a best-effort path that try-locks the rebuild
-  lock and try-opens the index writable (fails at once if any reader
-  has it open), and only if the stored signal is still the one checked.
-  It never waits.
+  written back only when the re-read logs total >= 1 MiB (a write costs
+  fsyncs), by a path that try-locks the lock and the writer slot and
+  never waits.
 - **Waits** are bounded by `NOMOGRAPH_INDEX_WAIT_MS` (default 30 s); the
-  rebuild-lock deadline restarts whenever the holder stamp in the lock
-  file changes, so a queue of rebuilds does not time out a waiter.
-- `meta.format = INDEX_FORMAT` must match or the index is rebuilt.
+  lock deadline restarts whenever the holder stamp changes.
+- `meta.format = INDEX_FORMAT` (`gamma-shared-2`) must match or the
+  index is rebuilt.
 - `NOMOGRAPH_INDEX_TRACE=1`: stderr lines `nomograph-index: rebuild|
-  reuse|refresh pid=...` (tests count rebuilds with it).
-- Non-Unix: the rebuild lock is a no-op (duplicate rebuilds possible,
-  each publishes a complete index by rename; on Windows a rename over
-  an index another process has open fails with an error).
-
-For incremental indexing (t7): take the rebuild lock, apply the
-`Appended` entries of `heads::changes` from `prev_line_end` into a NEW
-file (copy-on-write: the published file is shared read-only and must
-not be written in place), publish by rename; fall back to a full
-rebuild for added/removed/rewritten logs.
+  update|reuse|refresh pid=...` (tests count them).
+- Non-Unix: the lock is a no-op (duplicate rebuilds possible, each
+  publishes a complete index by rename; a second in-place writer is
+  refused by redb's writer slot and falls back to a rebuild; on Windows
+  a rename over an index another process has open fails with an
+  error).
 
 ## Module Responsibilities
 
@@ -110,10 +120,13 @@ rebuild for added/removed/rewritten logs.
 - `filelock` -- private `flock(2)` wrapper used by `log` and by the
   gamma rebuild lock.
 - `gamma_shared` -- the multi-process protocol for the on-disk index:
-  shared read-only opens, the rebuild lock, bounded waits, herd
-  avoidance, best-effort record refresh (see Concurrency below).
-- `gamma_file` -- build a fresh index into a temp file and publish it
-  by rename; sweep temp files left by crashed builds.
+  shared read-only opens, the lock, bounded waits, herd avoidance,
+  update method choice, best-effort record refresh (see Concurrency).
+- `gamma_ingest` -- the derivation: lines -> tables (`fill` for a
+  rebuild, `apply` for appended lines), positions for last-wins.
+- `gamma_file` -- build a fresh index (or update a copy) in a temp file
+  and publish it by rename; the shared open mode; sweep temp files left
+  by crashed builds.
 - `gamma` -- `Gamma`, the redb-backed POS/PSO typed-query index. A
   derived projection of the log union; rebuilt when `heads` shows the
   logs changed. Replaces the v2 SQLite view and the v3-alpha Oxigraph

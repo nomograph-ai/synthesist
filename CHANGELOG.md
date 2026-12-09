@@ -33,6 +33,20 @@ checkout. No CLI change and no change to the claim-log format.
   index in place, so the file only grew (large estate: 285 MB to
   911 MB over 10 write+read cycles). A rebuild now writes a fresh file
   and renames it over the index.
+- **A write no longer makes the next read rebuild the whole index.**
+  When the logs were only appended to or added (a local write, a
+  fast-forward pull), the next read indexes just the new lines; the
+  result is the index a full rebuild would produce (checked by a
+  seeded differential test). Large estate (38k claims, 285 MB index):
+  first read after a one-claim write 2.5 s -> 0.5 s (a warm read is
+  0.44 s); small estate 35 ms -> 21 ms (warm 8 ms). Seven agents at
+  once on the large estate: command p50 2.0 s -> 0.14 s, p95 6.3 s ->
+  0.6 s, storm wall time 50 s -> 5.5 s, no rebuilds.
+  A removed or rewritten log (rebase, checkout, hand edit) still
+  rebuilds. Small indexes (up to 24 MiB, env
+  `NOMOGRAPH_INDEX_COPY_MAX`) are updated on a copy renamed over the
+  index; larger ones in place, in one redb transaction that readers in
+  other processes share.
 
 ### Changed
 - The index file is now `claims/_view2.gamma` (plus `.lock` and
@@ -42,15 +56,19 @@ checkout. No CLI change and no change to the claim-log format.
   in one checkout never touch the same index. Delete `_view.gamma`
   once no older binary runs in the checkout.
 - `NOMOGRAPH_INDEX_TRACE=1` prints one stderr line per index rebuild,
-  reuse and record refresh.
+  update, reuse and record refresh.
 
 ### Library (`nomograph-claim`)
 - `Gamma::open` returns a shared read-only handle; on-disk `sync` goes
   through the same shared protocol. `Gamma::log_changes` /
   `heads::changes` expose the per-log change set (added, removed,
   rewritten, appended-from-offset) for incremental indexing.
-- `gamma::INDEX_FORMAT` (`gamma-shared-1`) is recorded in every index;
+- `gamma::INDEX_FORMAT` (`gamma-shared-2`) is recorded in every index;
   an index without it is rebuilt, never served.
+- `Gamma::sync` updates instead of rebuilding when logs were only
+  appended to or added (`claims_loaded` then counts the new lines). An
+  on-disk `Gamma` pins one read snapshot for all its queries until the
+  next `sync`.
 
 ## [3.0.1] - 2026-12-09
 
