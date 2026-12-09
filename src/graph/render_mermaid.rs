@@ -62,13 +62,14 @@ impl Ids {
 }
 
 /// Escape text for a quoted Mermaid label. Characters that could close
-/// the quote, start an entity or be read as markup become `#<code>;`;
-/// control characters become spaces.
+/// the quote, start an entity, start a `%%` comment or be read as markup
+/// become `#<code>;`; control characters become spaces.
 pub fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
-            '"' | '#' | '<' | '>' | '&' | '`' | '\\' | '|' | '{' | '}' | '[' | ']' | '(' | ')' => {
+            '"' | '#' | '<' | '>' | '&' | '`' | '\\' | '|' | '{' | '}' | '[' | ']' | '(' | ')'
+            | '%' => {
                 let _ = write!(out, "#{};", u32::from(c));
             }
             c if c.is_control() => out.push(' '),
@@ -104,6 +105,7 @@ const CLASS_DEFS: &str = "  classDef pending fill:#ffffff,stroke:#555555,color:#
   classDef blocked fill:#f9dcd8,stroke:#c0392b,stroke-width:2px,color:#111111
   classDef waiting fill:#f8eed2,stroke:#b8860b,color:#111111
   classDef cancelled fill:#eeeeee,stroke:#999999,color:#666666
+  classDef unknown fill:#fff4d6,stroke:#c0392b,stroke-width:2px,stroke-dasharray:4 2,color:#111111
   classDef gated stroke:#8a4fc4,stroke-width:4px
   classDef flagged stroke:#c0392b,stroke-width:3px
   classDef ghost fill:none,stroke:#999999,stroke-dasharray:5 5,color:#777777
@@ -214,7 +216,8 @@ pub fn render(doc: &Document) -> Result<String> {
                         let status_class = match t.status.as_str() {
                             s @ ("pending" | "in_progress" | "done" | "blocked" | "waiting"
                             | "cancelled") => s,
-                            _ => "pending",
+                            // Not a task status: a fixed class, never the raw value.
+                            _ => "unknown",
                         };
                         classes.push((mid.clone(), status_class));
                         if t.gated {
@@ -348,6 +351,41 @@ mod tests {
         assert!(out.contains("#60;/script#62;"));
         assert_eq!(escape("a\"b#c<d>&`|"), "a#34;b#35;c#60;d#62;#38;#96;#124;");
         assert_eq!(escape("x\ny"), "x y");
+        // `%%` would start a comment and swallow the rest of the line.
+        assert_eq!(escape("50%% done"), "50#37;#37; done");
+    }
+
+    #[test]
+    fn unknown_status_gets_a_fixed_class_not_its_raw_value() {
+        let mut doc = fixtures::doc();
+        let hostile = "x:::evil\nclassDef evil fill:red %%";
+        for n in &mut doc.nodes {
+            if let Node::Task(t) = n {
+                t.status = hostile.to_string();
+            }
+        }
+        let out = render(&doc).unwrap();
+        // The raw value only ever appears inside a quoted label.
+        assert!(!out.contains("%%"), "{out}");
+        for line in out.lines() {
+            let outside: String = line.split('"').step_by(2).collect();
+            assert!(
+                !outside.contains("evil") && !outside.contains(":::"),
+                "{line}"
+            );
+        }
+        let class_lines: Vec<&str> = out
+            .lines()
+            .filter(|l| l.trim_start().starts_with("class "))
+            .collect();
+        assert!(
+            class_lines.iter().any(|l| l.ends_with(" unknown")),
+            "{class_lines:?}"
+        );
+        for l in &class_lines {
+            let name = l.rsplit(' ').next().unwrap();
+            assert!(out.contains(&format!("classDef {name} ")), "{l}");
+        }
     }
 
     #[test]

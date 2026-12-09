@@ -125,8 +125,24 @@ fn counts(nodes: &[Node], edges: &[model::Edge]) -> Counts {
             Node::Spec(s) => {
                 a.implicit_specs += usize::from(s.implicit);
                 a.conflict_nodes += usize::from(s.conflict);
+                a.unknown_spec_statuses += usize::from(
+                    s.status
+                        .as_deref()
+                        .is_some_and(|st| !crate::schema::spec::STATUSES.contains(&st)),
+                );
+                a.unknown_outcome_statuses += usize::from(
+                    s.outcome
+                        .as_ref()
+                        .and_then(|o| o.get("status"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|st| !crate::schema::outcome::STATUSES.contains(&st)),
+                );
             }
-            Node::Task(t) => a.conflict_nodes += usize::from(t.conflict),
+            Node::Task(t) => {
+                a.conflict_nodes += usize::from(t.conflict);
+                a.unknown_task_statuses +=
+                    usize::from(!crate::schema::task::STATUSES.contains(&t.status.as_str()));
+            }
             Node::Discovery(d) => a.conflict_nodes += usize::from(d.conflict),
         }
         *by_kind.entry(n.kind()).or_default() += 1;
@@ -297,6 +313,24 @@ mod tests {
             },
         );
         assert_eq!(ids_of(&gated), vec!["tree:tr", "spec:tr/s", "task:tr/s/t3"]);
+    }
+
+    #[test]
+    fn statuses_outside_the_schema_are_counted_and_kept_raw() {
+        let mut ts = sample();
+        ts[0].status = "x\" onfocus=\"alert(1)".into();
+        ts[1].status = String::new();
+        let v = doc(ts, &Options::default());
+        let a = &v["counts"]["anomalies"];
+        assert_eq!(a["unknown_task_statuses"], 2);
+        assert_eq!(a["unknown_spec_statuses"], 0);
+        let t1 = v["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == "task:tr/s/t1")
+            .unwrap();
+        assert_eq!(t1["status"], "x\" onfocus=\"alert(1)", "raw value kept");
     }
 
     #[test]

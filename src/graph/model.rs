@@ -63,6 +63,13 @@ pub struct Anomalies {
     pub implicit_specs: usize,
     pub cycle_edges: usize,
     pub dangling_edges: usize,
+    /// Tasks whose status is not one of the task statuses (the empty
+    /// string included: no status). The raw value stays on the node.
+    pub unknown_task_statuses: usize,
+    /// Specs whose `status` is set but not one of the spec statuses.
+    pub unknown_spec_statuses: usize,
+    /// Specs whose outcome status is not one of the outcome statuses.
+    pub unknown_outcome_statuses: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]

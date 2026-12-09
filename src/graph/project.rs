@@ -132,6 +132,9 @@ fn spec_node(spec: &GSpec, opts: &Options, matched: Option<Match>) -> SpecNode {
         }
         if let Some(l) = &o.linked_spec {
             m.insert("linked_spec".into(), json!(l));
+            // The node id the reference resolves to (it may not be in
+            // this document), so viewers need not re-encode it.
+            m.insert("linked_spec_id".into(), json!(spec_ref(&spec.tree, l)));
         }
         Value::Object(m)
     });
