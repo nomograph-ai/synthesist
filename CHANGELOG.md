@@ -152,6 +152,11 @@ apply to new writes only: estates written by 3.0.0 stay readable, and
   matched the old strings (`status is ...; cannot claim (must be
   pending)`, `no writes allowed in REPORT phase`, `acceptance check
   failed: ...`) must be updated.
+- `synthesist skill` describes the enforced rules: the per-phase write
+  table, what `--force` does and does not override, a new Task Lifecycle
+  section (transitions, claim preconditions, ownership, acceptance), the
+  session rules, and the `check` warnings. Its worked example and error
+  examples are now run against the binary by the test suite.
 - Bulk `task reset` output is `{reset, owned_by, reset_by}`; the `session`
   key is gone, and each reset task carries `previous_owner`.
 - `task reset --session <id>` no longer selects whose tasks to reset. It

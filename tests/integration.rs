@@ -2592,3 +2592,151 @@ fn test_campaign_blockers_must_exist() {
     let check = ok_json(&tmp, &["check"]);
     assert_eq!(check["warnings"], 0, "{check}");
 }
+
+// -----------------------------------------------------------------------------
+// The skill's worked example runs as written (enforcement t20)
+// -----------------------------------------------------------------------------
+
+/// Extract the worked example from `synthesist skill` and run it, line
+/// for line, in a fresh directory. The only line left out is the
+/// agree-snapshot pin, whose argument is a placeholder. If a rule
+/// changes and the example is not updated, this fails.
+#[test]
+fn test_skill_worked_example_runs_as_written() {
+    let bin = assert_cmd::cargo::cargo_bin("synthesist");
+    let skill = std::process::Command::new(&bin)
+        .arg("skill")
+        .env("SYNTHESIST_OFFLINE", "1")
+        .output()
+        .unwrap();
+    assert!(skill.status.success());
+    let skill = String::from_utf8(skill.stdout).unwrap();
+
+    let section = skill
+        .split("## Worked Example: Full Session Lifecycle")
+        .nth(1)
+        .expect("worked example section");
+    let example = section
+        .split("```bash\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n```").next())
+        .expect("bash block in the worked example");
+    assert!(example.contains("synthesist session start"), "{example}");
+    assert!(example.contains("--approved-by"), "{example}");
+
+    let placeholder = "--agree-snapshot <claim-iris>";
+    assert_eq!(example.matches(placeholder).count(), 1, "{example}");
+    let runnable: String = example
+        .lines()
+        .filter(|line| !line.contains(placeholder))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert!(
+        !runnable.contains('<'),
+        "unexpected placeholder: {runnable}"
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let script = format!("set -eu\nsynthesist() {{ \"$SYN\" \"$@\"; }}\n{runnable}");
+    let out = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(&script)
+        .current_dir(tmp.path())
+        .env("SYN", &bin)
+        .env("SYNTHESIST_OFFLINE", "1")
+        .env_remove("SYNTHESIST_DIR")
+        .env_remove("SYNTHESIST_SESSION")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "the worked example failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // It leaves a finished, clean estate behind.
+    let tasks = ok_json(&tmp, &["task", "list", "upstream/auth"]);
+    let statuses: Vec<&str> = tasks["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(statuses, ["done", "done", "done"], "{tasks}");
+    let check = ok_json(&tmp, &["check"]);
+    assert_eq!(check["errors"], 0, "{check}");
+    assert_eq!(check["warnings"], 0, "{check}");
+    let session = ok_json(&tmp, &["session", "status", "research"]);
+    assert_eq!(session["status"], "closed");
+}
+
+/// Every error the skill quotes as an example is one the binary
+/// actually prints.
+#[test]
+fn test_skill_error_examples_are_real() {
+    let bin = assert_cmd::cargo::cargo_bin("synthesist");
+    let skill = std::process::Command::new(&bin)
+        .arg("skill")
+        .env("SYNTHESIST_OFFLINE", "1")
+        .output()
+        .unwrap();
+    let skill = String::from_utf8(skill.stdout).unwrap();
+
+    let tmp = tempfile::tempdir().unwrap();
+    synth(&tmp).args(["init"]).assert().success();
+    synth(&tmp)
+        .args(["session", "start", "research"])
+        .assert()
+        .success();
+    let run = |session: &str, args: &[&str]| -> String {
+        let out = synth(&tmp)
+            .args(["--session", session])
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stderr).trim().to_string()
+    };
+    let quoted = |err: &str| {
+        assert!(err.starts_with("error: "), "{err}");
+        assert!(
+            skill.contains(err),
+            "the skill does not quote this error verbatim:\n{err}"
+        );
+    };
+
+    assert_eq!(run("research", &["phase", "set", "plan"]), "");
+    run(
+        "research",
+        &["tree", "add", "upstream", "--description", "d"],
+    );
+    run("research", &["spec", "add", "upstream/auth", "--goal", "g"]);
+    run("research", &["task", "add", "upstream/auth", "one"]);
+    run(
+        "research",
+        &["task", "add", "upstream/auth", "two", "--depends-on", "t1"],
+    );
+    run(
+        "research",
+        &["task", "add", "upstream/auth", "three", "--gate", "human"],
+    );
+    quoted(&run("research", &["task", "claim", "upstream/auth", "t1"]));
+    quoted(&run("research", &["phase", "set", "execute"]));
+    run("research", &["phase", "set", "agree"]);
+    run("research", &["phase", "set", "execute"]);
+    quoted(&run("research", &["task", "claim", "upstream/auth", "t2"]));
+    quoted(&run("research", &["task", "claim", "upstream/auth", "t3"]));
+    quoted(&run("ghost", &["task", "claim", "upstream/auth", "t1"]));
+    assert_eq!(
+        run("research", &["task", "claim", "upstream/auth", "t1"]),
+        ""
+    );
+    quoted(&run("research", &["task", "claim", "upstream/auth", "t1"]));
+
+    synth(&tmp)
+        .args(["session", "start", "factory-02"])
+        .assert()
+        .success();
+    run("factory-02", &["--force", "phase", "set", "agree"]);
+    run("factory-02", &["phase", "set", "execute"]);
+    quoted(&run("factory-02", &["task", "done", "upstream/auth", "t1"]));
+}

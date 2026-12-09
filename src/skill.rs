@@ -224,7 +224,7 @@ const ESTATE_SECTION: &str = "### Estate
 ```
 synthesist init                                  # creates the claims/ directory
 synthesist status                                # trees, task counts, ready tasks, sessions
-synthesist check                                 # referential integrity validation
+synthesist check                                 # integrity errors, plus warnings for history the current rules would refuse
 synthesist conflicts                             # list diamond conflicts (same prior superseded by >1 live successor)
 synthesist version                               # version + update check
 synthesist skill                                 # this file
@@ -232,17 +232,17 @@ synthesist skill                                 # this file
 
 const TREES_SECTION: &str = r#"### Trees
 ```
-synthesist tree add <name> --description TEXT     # e.g. tree add upstream --description "GitLab"
+synthesist tree add <name> --description TEXT     # e.g. tree add upstream --description "GitLab"; the name must be new
 synthesist tree list                              # hides closed trees
 synthesist tree list --include-closed             # include trees superseded with status=closed
 synthesist tree show <name>                       # name, description, spec_count, session_count
-synthesist tree close <name>                      # supersede with status=closed (non-destructive)
+synthesist tree close <name>                      # supersede with status=closed; permanent, the name cannot be re-added
 synthesist tree close <name> --start-id <hash>    # disambiguate when multiple trees share <name>
 ```"#;
 
 const SPECS_SECTION: &str = r#"### Specs
 ```
-synthesist spec add <tree/spec> --goal TEXT        # e.g. spec add upstream/auth --goal "Migrate v2->v3"
+synthesist spec add <tree/spec> --goal TEXT        # e.g. spec add upstream/auth --goal "Migrate v2->v3"; tree must be open, id must be new
 synthesist spec show <tree/spec>
 synthesist spec update <tree/spec> --status done   # work delivered; spec moves to terminal state
 synthesist spec list <tree>                       # positional form, e.g. spec list upstream
@@ -259,20 +259,28 @@ IDs auto-generate as t1, t2, ... unless --id is provided.
 ```
 synthesist task add <tree/spec> "summary" --depends-on t1,t2 --gate human --files src/auth.rs
 synthesist task list <tree/spec> --active          # hide cancelled tasks
-synthesist task show <tree/spec> <id>              # full detail with deps, files, criteria
+synthesist task list <tree/spec> --human           # text table instead of JSON
+synthesist task show <tree/spec> <id>              # full detail with deps, files, criteria, owner
 synthesist task update <tree/spec> <id> --summary "revised summary"
-synthesist task update <tree/spec> <id> --depends-on t4,t5   # replace dep list (validates cycle/self/unknown)
+synthesist task update <tree/spec> <id> --depends-on t4,t5   # replace dep list
 synthesist task update <tree/spec> <id> --depends-on ""      # clear dep list
-synthesist task claim <tree/spec> <id>             # pending -> in_progress (sets owner)
-synthesist task done <tree/spec> <id>              # in_progress -> done (runs acceptance criteria)
-synthesist task reset <tree/spec> <id>             # in_progress -> pending (crash recovery)
-synthesist task reset --session <dead-session>     # bulk reset all tasks owned by dead session
-synthesist task block <tree/spec> <id>             # pending/in_progress -> blocked
-synthesist task wait <tree/spec> <id> --reason "waiting on MR !123"
-synthesist task cancel <tree/spec> <id> --reason "approach changed"
-synthesist task ready <tree/spec>                  # pending tasks with all deps done
 synthesist task acceptance <tree/spec> <id> --criterion "tests pass" --verify "cargo test"
-```"#;
+synthesist task claim <tree/spec> <id>             # pending -> in_progress (sets owner); every dependency must be done
+synthesist task claim <tree/spec> <id> --approved-by "Name"   # required when the task has gate=human
+synthesist task done <tree/spec> <id>              # in_progress -> done; runs every acceptance criterion first
+synthesist task done <tree/spec> <id> --verify-timeout 1800   # per-command limit in seconds (default 600)
+synthesist task done <tree/spec> <id> --skip-verify           # complete without running them; recorded on the task
+synthesist task reset <tree/spec> <id>             # in_progress/blocked/waiting -> pending, clears owner
+synthesist task reset                              # bulk: every in_progress task this session owns
+synthesist --force task reset --owned-by <session> # bulk: another (dead) session's in_progress tasks
+synthesist task block <tree/spec> <id>             # pending/in_progress/waiting -> blocked
+synthesist task wait <tree/spec> <id> --reason "waiting on MR !123"   # pending/in_progress/blocked -> waiting
+synthesist task cancel <tree/spec> <id> --reason "approach changed"   # any status except done -> cancelled
+synthesist task ready <tree/spec>                  # pending tasks with all deps done
+```
+`--depends-on` accepts only ids of other existing tasks in the same
+spec and refuses a list that would close a cycle. `done` and
+`cancelled` are final. See **Task Lifecycle** for the full rules."#;
 
 const DISCOVERIES_SECTION: &str = r#"### Discoveries
 ```
@@ -294,23 +302,31 @@ synthesist outcome list <tree/spec>
 ```
 Status values: `completed`, `abandoned`, `deferred`,
 `superseded_by`. The `superseded_by` status requires
-`--linked-spec` (the schema rejects it without)."#;
+`--linked-spec` (the schema rejects it without). `--linked-spec`
+must name another spec that exists, as `tree/spec`."#;
 
 const CAMPAIGNS_SECTION: &str = r#"### Campaigns
 ```
 synthesist campaign add <tree> <spec-id> --summary "Auth migration"
 synthesist campaign add <tree> <spec-id> --backlog --title "Future: OAuth2 support"
+synthesist campaign add <tree> <spec-id> --summary "Token refresh" --blocked-by auth,oauth2
 synthesist campaign list <tree>
-```"#;
+```
+An active entry must name a spec that exists; a `--backlog` entry may
+name one that is still to be written. Each `--blocked-by` id must be
+an existing spec or campaign entry of the same tree."#;
 
 const SESSIONS_SECTION: &str = r#"### Sessions
 ```
-synthesist session start <id> --tree upstream --spec auth --summary "Auth work"
-synthesist session close <id>                     # append a closing supersession
+synthesist session start <id> --tree upstream --spec auth --summary "Auth work"   # refused if you already have <id> open
+synthesist session close <id>                     # refused while the session owns in_progress tasks
 synthesist session close <id> --start-id <hash>   # disambiguate when multiple openers share <id>
-synthesist session list                           # show all sessions
-synthesist session status <id>                    # claims written in this session
+synthesist session list                           # open sessions
+synthesist session status <id>                    # active or closed, and when it started
 ```
+
+Only a session that was started and is still open may write. A
+closed session can be started again with the same id.
 
 Multi-user writes merge automatically via CRDT. Run
 `synthesist conflicts` to surface unresolved supersessions."#;
@@ -323,8 +339,8 @@ live session's phase at once, use `synthesist status`.
 synthesist phase show --session=<id>               # current phase for one session
 synthesist phase show                              # ERROR if SYNTHESIST_SESSION unset
 synthesist phase set plan --session=<id>           # orient -> plan (validated)
-synthesist phase set execute --session=<id>        # fails if not in agree
-synthesist --force phase set execute --session=<id> # override transition validation
+synthesist phase set execute --session=<id>        # accepted only from agree or reflect
+synthesist --force phase set replan --session=<id> # override transition validation (never into execute)
 ```"#;
 
 const DATA_MANAGEMENT_SECTION: &str = r#"### Data Management
@@ -428,9 +444,12 @@ synthesist discovery add upstream/auth \
 synthesist phase set execute
 synthesist task claim upstream/auth t2
 synthesist task done upstream/auth t2
-# t3 has gate=human, so present to human before claiming
+# t3 has gate=human: present it to the human, and claim it only once
+# they approve, naming them. The claim is refused without --approved-by.
+synthesist task claim upstream/auth t3 --approved-by "Dana Reyes"
+synthesist task done upstream/auth t3
 
-# 7. Report and close
+# 7. Report and close (a session cannot close while it owns in_progress tasks)
 synthesist phase set report
 synthesist discovery add upstream/auth \
   --finding "Migration completed using incremental approach"
@@ -444,21 +463,34 @@ synthesist session close research
 7-phase cycle. Phase enforcement is algorithmic -- the CLI rejects
 operations that violate the current phase. Transitions are validated.
 
-| Phase | Allowed | Transitions to |
-|-------|---------|---------------|
-| ORIENT | Read status, read discoveries. No writes. | plan |
-| PLAN | Add tasks/specs, add dependencies. Pin the agree snapshot with `spec update --agree-snapshot <claim-iris>` before leaving PLAN. No task claims. | agree |
-| AGREE | Present plan. No writes. Block until human approves. | execute |
-| EXECUTE | Claim tasks, complete tasks. No task creation/cancellation. | reflect, report |
-| REFLECT | Assess plan validity, record discoveries. No claims. | execute, replan, report |
-| REPLAN | Modify task tree, add/remove tasks. | agree |
-| REPORT | Summarize outcomes, record discoveries. Session close. | (end) |
+| Phase | Accepted writes | Transitions to |
+|-------|-----------------|---------------|
+| ORIENT | None. Read status and discoveries. | plan |
+| PLAN | Everything except `task claim`, `task done`, `task block`. Build the plan here: trees, specs, tasks, dependencies, acceptance criteria. Pin the agree snapshot with `spec update --agree-snapshot <claim-iris>` before leaving. | agree |
+| AGREE | None. Present the plan and block until the human approves. | execute |
+| EXECUTE | `task claim`, `done`, `reset`, `block`, `wait`; `discovery add`; `spec update`. Not `spec add`, nor `task add`, `cancel`, `update`, `acceptance`: those change the plan. | reflect, report |
+| REFLECT | `discovery add`; `spec update`; `task reset`, `block`, `wait`. Not `task claim` or `done`, nor `task add`, `cancel`, `update`, `acceptance`. | execute, replan, report |
+| REPLAN | Everything except `task claim` and `task done`. Change the plan here, then pin a new agree snapshot. | agree |
+| REPORT | `discovery add` and `spec update` only. Then close the session. | (end) |
 
-Use `--force` to override phase enforcement when necessary.
+`outcome add` is accepted in every phase. `session` and `phase`
+commands are not subject to the table. To change the plan during
+EXECUTE or REFLECT, go through REPLAN and AGREE again; there is no
+shortcut back.
+
 Every fresh session starts in ORIENT and must transition to PLAN
 before its first write. The orient -> plan transition is valid by
 default, so `synthesist phase set plan --session=<id>` (or with
 `SYNTHESIST_SESSION` set) works without `--force`.
+
+**What `--force` does.** It overrides the per-phase write table,
+phase transition validation, and task ownership (it takes over a task
+another session owns). It does not override anything else: EXECUTE is
+entered only from AGREE or REFLECT even with `--force`, and task
+status transitions, claim dependencies, the human gate, acceptance
+criteria, dependency and link validation, parent existence and
+session liveness have no override. Reach for `--force` rarely; a
+refusal usually means the workflow step before this one was skipped.
 
 **Phase is per-session.** Each Phase claim is scoped to the
 session id of the writing session. There is no estate-wide phase;
@@ -474,16 +506,34 @@ current phase).
 
 ### Session Protocol
 
-All write operations require a session. Writes are tagged with the
-session identifier so the origin of every claim is recoverable.
+All write operations require a session that was started and is still
+open. Writes are tagged with the session identifier so the origin of
+every claim is recoverable. Reads need no session.
 
 ```bash
 synthesist session start my-session           # appends a Session claim
 export SYNTHESIST_SESSION=my-session          # or use --session=my-session
-synthesist --force task add tree/spec "task"  # writes tagged with the session
+synthesist phase set plan                     # a fresh session is in ORIENT
+synthesist task add tree/spec "task"          # writes tagged with the session
 synthesist task list tree/spec                # reads current view
 synthesist session close my-session           # appends a closing supersession
 ```
+
+- **Start before writing.** A write from a session that was never
+  started, or that has been closed, is refused, and so is `phase set`.
+  `--force` does not change this. Run `session start` first.
+- **A session belongs to the user who started it.** Its asserter is
+  `user:local:<user>:<id>`, where `<user>` is `$USER`. Another user
+  (or the same person under a different `$USER`) who wants to use the
+  same id must run `session start` too; theirs is a separate session.
+- **One open session per id.** `session start` is refused for an id
+  you already have open. A closed session can be started again.
+- **Finish or release work before closing.** `session close` is
+  refused while the session owns in_progress tasks. Complete them, or
+  release them with `synthesist task reset`.
+- **Recovering a dead session's tasks.** From a live session, run
+  `synthesist --force task reset --owned-by <dead-session>`. The reset
+  is recorded under your session, not the dead one.
 
 Sessions are *not* separate database files. There is no
 `session merge` and no `session discard`.
@@ -514,12 +564,72 @@ This pins the snapshot in PLAN so the AGREE gate is anchored to a
 concrete set of claim IRIs rather than whatever the live view happens
 to be at approval time. Run it before `synthesist phase set agree`.
 
-The **plan-at-risk** overlay flags any spec whose pinned agree
-snapshot was later superseded: if a claim referenced by the snapshot
-has since been replaced by a live successor, the spec was agreed
-against state that no longer holds, and the plan should be revisited
-(REPLAN) and re-agreed. Surface this with the overlay before trusting
-a pinned snapshot during EXECUTE.
+The **plan-at-risk** overlay reports where the live plan no longer
+matches the pinned snapshot. For each pinned task it compares the
+plan fields (summary, description, depends_on, files, gate,
+acceptance criteria) with the task as it stands now, and returns one
+hit per task that was changed, cancelled, or added after agreement.
+Claiming and completing tasks is the plan being carried out, not
+changed, and produces no hit.
+
+```bash
+synthesist overlay run plan-at-risk
+```
+
+A hit means the human agreed to something other than what is now
+planned: REPLAN, pin a new snapshot, and get agreement again. `task
+ready` marks tasks of an affected spec with `plan_at_risk: true`.
+
+### Task Lifecycle
+
+Every task command checks the task's current status. A command not
+listed for a status is refused; `--force` does not override this.
+
+| Command | Accepted from | Result |
+|---------|---------------|--------|
+| `task claim` | pending | in_progress |
+| `task done` | in_progress | done |
+| `task reset` | in_progress, blocked, waiting | pending (owner cleared) |
+| `task block` | pending, in_progress, waiting | blocked |
+| `task wait` | pending, in_progress, blocked | waiting |
+| `task cancel` | pending, in_progress, blocked, waiting | cancelled |
+| `task update`, `task acceptance` | pending, in_progress, blocked, waiting | unchanged |
+
+`done` and `cancelled` are final. To leave `blocked` or `waiting`,
+use `task reset`, then claim again. To redo finished work, add a new
+task.
+
+**Claiming.** `task claim` is refused unless every dependency is
+done; a cancelled dependency counts as unmet, so rewire it with
+`task update --depends-on` during PLAN or REPLAN. A task with
+`gate=human` additionally needs `--approved-by <name>`: stop, ask the
+human, and pass the name of the person who approved. Never supply a
+name on your own initiative. The name is stored on the task as
+`gate_approved_by`.
+
+**Ownership.** Claiming makes your session the task's owner. `done`,
+`block`, `wait`, `cancel`, `update`, `acceptance` and `reset` on a
+task owned by another session are refused. `--force` takes the task
+over and makes you its owner; use it only when the other session is
+known to be dead.
+
+**Acceptance criteria.** `task done` runs every criterion's verify
+command before completing the task: with `sh -c`, in the directory
+you invoked synthesist from, with stdin closed and a 600 second limit
+per command. All criteria run even if one fails. If any fails the
+task stays in_progress and the error lists each failure with its exit
+status and the tail of its output. Fix the cause and run `task done`
+again. `--verify-timeout <seconds>` raises the limit. `--skip-verify`
+completes the task without running anything and records
+`verify_skipped: true` on it; use it only when the human tells you
+to. Because the commands run from your current directory, run `task
+done` from the directory the criteria were written for (normally the
+repo root).
+
+**Parents and names.** A tree must exist and be open before a spec
+is added under it, and a spec must exist before tasks, discoveries
+or outcomes are added to it. A tree name or spec id is added once;
+adding it again is refused. Closing a tree is permanent.
 
 ## Command Reference
 
@@ -527,7 +637,7 @@ a pinned snapshot during EXECUTE.
 ```
 synthesist init                                  # creates the claims/ directory
 synthesist status                                # trees, task counts, ready tasks, sessions
-synthesist check                                 # referential integrity validation
+synthesist check                                 # integrity errors, plus warnings for history the current rules would refuse
 synthesist conflicts                             # list diamond conflicts (same prior superseded by >1 live successor)
 synthesist version                               # version + update check
 synthesist skill                                 # this file
@@ -535,17 +645,17 @@ synthesist skill                                 # this file
 
 ### Trees
 ```
-synthesist tree add <name> --description TEXT     # e.g. tree add upstream --description "GitLab"
+synthesist tree add <name> --description TEXT     # e.g. tree add upstream --description "GitLab"; the name must be new
 synthesist tree list                              # hides closed trees
 synthesist tree list --include-closed             # include trees superseded with status=closed
 synthesist tree show <name>                       # name, description, spec_count, session_count
-synthesist tree close <name>                      # supersede with status=closed (non-destructive)
+synthesist tree close <name>                      # supersede with status=closed; permanent, the name cannot be re-added
 synthesist tree close <name> --start-id <hash>    # disambiguate when multiple trees share <name>
 ```
 
 ### Specs
 ```
-synthesist spec add <tree/spec> --goal TEXT        # e.g. spec add upstream/auth --goal "Migrate v2->v3"
+synthesist spec add <tree/spec> --goal TEXT        # e.g. spec add upstream/auth --goal "Migrate v2->v3"; tree must be open, id must be new
 synthesist spec show <tree/spec>
 synthesist spec update <tree/spec> --status done   # work delivered; spec moves to terminal state
 synthesist spec list <tree>                       # positional form, e.g. spec list upstream
@@ -562,20 +672,28 @@ IDs auto-generate as t1, t2, ... unless --id is provided.
 ```
 synthesist task add <tree/spec> "summary" --depends-on t1,t2 --gate human --files src/auth.rs
 synthesist task list <tree/spec> --active          # hide cancelled tasks
-synthesist task show <tree/spec> <id>              # full detail with deps, files, criteria
+synthesist task list <tree/spec> --human           # text table instead of JSON
+synthesist task show <tree/spec> <id>              # full detail with deps, files, criteria, owner
 synthesist task update <tree/spec> <id> --summary "revised summary"
-synthesist task update <tree/spec> <id> --depends-on t4,t5   # replace dep list (validates cycle/self/unknown)
+synthesist task update <tree/spec> <id> --depends-on t4,t5   # replace dep list
 synthesist task update <tree/spec> <id> --depends-on ""      # clear dep list
-synthesist task claim <tree/spec> <id>             # pending -> in_progress (sets owner)
-synthesist task done <tree/spec> <id>              # in_progress -> done (runs acceptance criteria)
-synthesist task reset <tree/spec> <id>             # in_progress -> pending (crash recovery)
-synthesist task reset --session <dead-session>     # bulk reset all tasks owned by dead session
-synthesist task block <tree/spec> <id>             # pending/in_progress -> blocked
-synthesist task wait <tree/spec> <id> --reason "waiting on MR !123"
-synthesist task cancel <tree/spec> <id> --reason "approach changed"
-synthesist task ready <tree/spec>                  # pending tasks with all deps done
 synthesist task acceptance <tree/spec> <id> --criterion "tests pass" --verify "cargo test"
+synthesist task claim <tree/spec> <id>             # pending -> in_progress (sets owner); every dependency must be done
+synthesist task claim <tree/spec> <id> --approved-by "Name"   # required when the task has gate=human
+synthesist task done <tree/spec> <id>              # in_progress -> done; runs every acceptance criterion first
+synthesist task done <tree/spec> <id> --verify-timeout 1800   # per-command limit in seconds (default 600)
+synthesist task done <tree/spec> <id> --skip-verify           # complete without running them; recorded on the task
+synthesist task reset <tree/spec> <id>             # in_progress/blocked/waiting -> pending, clears owner
+synthesist task reset                              # bulk: every in_progress task this session owns
+synthesist --force task reset --owned-by <session> # bulk: another (dead) session's in_progress tasks
+synthesist task block <tree/spec> <id>             # pending/in_progress/waiting -> blocked
+synthesist task wait <tree/spec> <id> --reason "waiting on MR !123"   # pending/in_progress/blocked -> waiting
+synthesist task cancel <tree/spec> <id> --reason "approach changed"   # any status except done -> cancelled
+synthesist task ready <tree/spec>                  # pending tasks with all deps done
 ```
+`--depends-on` accepts only ids of other existing tasks in the same
+spec and refuses a list that would close a cycle. `done` and
+`cancelled` are final. See **Task Lifecycle** for the full rules.
 
 ### Discoveries
 ```
@@ -597,23 +715,31 @@ synthesist outcome list <tree/spec>
 ```
 Status values: `completed`, `abandoned`, `deferred`,
 `superseded_by`. The `superseded_by` status requires
-`--linked-spec` (the schema rejects it without).
+`--linked-spec` (the schema rejects it without). `--linked-spec`
+must name another spec that exists, as `tree/spec`.
 
 ### Campaigns
 ```
 synthesist campaign add <tree> <spec-id> --summary "Auth migration"
 synthesist campaign add <tree> <spec-id> --backlog --title "Future: OAuth2 support"
+synthesist campaign add <tree> <spec-id> --summary "Token refresh" --blocked-by auth,oauth2
 synthesist campaign list <tree>
 ```
+An active entry must name a spec that exists; a `--backlog` entry may
+name one that is still to be written. Each `--blocked-by` id must be
+an existing spec or campaign entry of the same tree.
 
 ### Sessions
 ```
-synthesist session start <id> --tree upstream --spec auth --summary "Auth work"
-synthesist session close <id>                     # append a closing supersession
+synthesist session start <id> --tree upstream --spec auth --summary "Auth work"   # refused if you already have <id> open
+synthesist session close <id>                     # refused while the session owns in_progress tasks
 synthesist session close <id> --start-id <hash>   # disambiguate when multiple openers share <id>
-synthesist session list                           # show all sessions
-synthesist session status <id>                    # claims written in this session
+synthesist session list                           # open sessions
+synthesist session status <id>                    # active or closed, and when it started
 ```
+
+Only a session that was started and is still open may write. A
+closed session can be started again with the same id.
 
 Multi-user writes merge automatically via CRDT. Run
 `synthesist conflicts` to surface unresolved supersessions.
@@ -626,8 +752,8 @@ live session's phase at once, use `synthesist status`.
 synthesist phase show --session=<id>               # current phase for one session
 synthesist phase show                              # ERROR if SYNTHESIST_SESSION unset
 synthesist phase set plan --session=<id>           # orient -> plan (validated)
-synthesist phase set execute --session=<id>        # fails if not in agree
-synthesist --force phase set execute --session=<id> # override transition validation
+synthesist phase set execute --session=<id>        # accepted only from agree or reflect
+synthesist --force phase set replan --session=<id> # override transition validation (never into execute)
 ```
 
 ### Data Management
@@ -655,15 +781,28 @@ Running them here prints a pointer to the replacement.
 
 ## Error Handling
 
-Errors return non-zero exit code and a message on stderr:
+Errors return non-zero exit code and a message on stderr. A refusal
+names the thing it is about, its current state, and what would be
+accepted:
 
 ```
-error: task t3 is in_progress, not pending
-error: phase violation (plan): cannot claim tasks in PLAN phase
-error: dependency t1 is pending, not done
-error: task t1 already owned by factory-01
-error: invalid phase transition: plan -> execute (valid: agree)
+error: task upstream/auth/t1 is in_progress; `task claim` is accepted only from: pending.
+error: phase violation (plan): `task claim` is not accepted in PLAN; it is accepted in: execute. Change phase with `synthesist phase set <phase>`, or pass --force to override the phase gate.
+error: task upstream/auth/t2 cannot be claimed: dependency t1 is pending, not done. `task claim` is accepted only when every dependency is done; complete them first, or change the list with `synthesist task update <tree/spec> <id> --depends-on <ids>`.
+error: task upstream/auth/t3 has gate=human; `task claim` is accepted only with --approved-by <name>, naming the person who approved starting it.
+error: task upstream/auth/t1 already owned by research; `task done` is accepted only from the owning session. Pass --force to take the task over.
+error: invalid phase transition: plan -> execute (valid: agree). EXECUTE is entered only from agree or reflect; --force does not skip AGREE
+error: session ghost was never started; `task claim` is accepted only from a started, open session. Start it with `synthesist session start ghost`, or see open sessions with `synthesist session list`.
 error: invalid session ID '../main': must not contain path separators or '..'
+```
+
+A failed acceptance check lists every failing criterion:
+
+```
+error: task upstream/auth/t2 stays in_progress: 1 of 2 acceptance criteria failed.
+  [2] tests pass: `cargo test` exited with status 101
+      | test auth::refresh ... FAILED
+`task done` is accepted only when every verify command exits 0. Fix the failures and run it again, raise the limit with --verify-timeout <seconds>, or pass --skip-verify to complete the task with the skip recorded on it.
 ```
 
 Schema errors carry full diagnostic detail: claim type, field
@@ -681,6 +820,28 @@ error: invalid value 'completed' for '--status <STATUS>':
 
 On error: read the message, diagnose the root cause, fix it.
 Do not retry the identical command blindly.
+
+### `synthesist check` warnings
+
+The rules above apply to new writes. An estate written before them
+keeps working: reads never fail on old history, and each task is
+judged by its current status only. `synthesist check` reports what
+the rules would refuse today as warnings; they do not fail the check
+(`passed` stays true).
+
+| Warning kind | Meaning |
+|--------------|---------|
+| `illegal_transition` | a task moved between statuses by a step no command accepts now |
+| `done_with_unmet_dependencies` | a done task depends on a task that is not done |
+| `dependency_cycle` | tasks of a spec depend on each other in a loop; none can be claimed |
+| `orphan_tree`, `orphan_spec` | claims are filed under a tree or spec that was never created |
+| `duplicate_head` | a tree name or spec id was added more than once |
+| `unstarted_session` | a session wrote claims without being started |
+| `dangling_link` | an outcome's linked spec or a campaign blocker does not exist |
+
+Most need no action. Two need fixing before work can continue under
+them: create a missing parent with `tree add` or `spec add`, and
+break a cycle with `task update --depends-on`.
 
 ### `synthesist check` errors on existing data after upgrading from v2.3.x
 
@@ -781,6 +942,7 @@ mod tests {
         "### Workflow State Machine",
         "### Session Protocol",
         "### AGREE Gate",
+        "### Task Lifecycle",
         "## Command Reference",
         "### Estate",
         "### Trees",
