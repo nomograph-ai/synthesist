@@ -40,6 +40,16 @@ pub fn validate(props: &Value) -> SchemaResult<()> {
     }
     opt_str_array(map, "depends_on", TYPE_NAME)?;
     opt_str_array(map, "files", TYPE_NAME)?;
+    if let Some(v) = map.get("verify_skipped")
+        && !v.is_null()
+        && !v.is_boolean()
+    {
+        return Err(SchemaError::WrongType {
+            claim_type: TYPE_NAME.to_string(),
+            field: "verify_skipped".to_string(),
+            expected: "a boolean",
+        });
+    }
     if let Some(v) = map.get("acceptance")
         && !v.is_null()
     {

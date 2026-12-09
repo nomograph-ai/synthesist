@@ -1186,3 +1186,156 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
         }
     }
 }
+
+// -----------------------------------------------------------------------------
+// Acceptance criteria run on task done (enforcement t4)
+// -----------------------------------------------------------------------------
+
+/// A fresh estate with `k/s/t1` in progress and the given
+/// `(criterion, verify command)` pairs attached.
+fn estate_with_criteria(criteria: &[(&str, &str)]) -> TempDir {
+    let tmp = estate_in_plan();
+    ok_json(&tmp, &["task", "add", "k/s", "work"]);
+    for (criterion, verify) in criteria {
+        ok_json(
+            &tmp,
+            &[
+                "task",
+                "acceptance",
+                "k/s",
+                "t1",
+                "--criterion",
+                criterion,
+                "--verify",
+                verify,
+            ],
+        );
+    }
+    plan_to_execute(&tmp);
+    ok_json(&tmp, &["task", "claim", "k/s", "t1"]);
+    tmp
+}
+
+#[test]
+fn test_done_runs_passing_criteria_and_completes() {
+    let tmp = estate_with_criteria(&[("builds", "true"), ("marker written", "touch ran.marker")]);
+    let done = ok_json(&tmp, &["task", "done", "k/s", "t1"]);
+    assert_eq!(done["status"], "done");
+    assert_eq!(
+        done["verification"],
+        serde_json::json!([
+            {"criterion": "builds", "verify_cmd": "true", "result": "passed"},
+            {"criterion": "marker written", "verify_cmd": "touch ran.marker", "result": "passed"},
+        ])
+    );
+    // The command really ran, in the directory the CLI was invoked from.
+    assert!(tmp.path().join("ran.marker").exists());
+    let stored = ok_json(&tmp, &["task", "show", "k/s", "t1"]);
+    assert_eq!(stored["status"], "done");
+    assert!(stored.get("verify_skipped").is_none(), "{stored}");
+    assert!(stored.get("verification").is_none(), "{stored}");
+}
+
+#[test]
+fn test_done_refuses_when_a_criterion_fails() {
+    let tmp = estate_with_criteria(&[
+        ("first fails", "echo boom-one >&2; exit 7"),
+        ("passes", "true"),
+        ("last fails", "echo boom-two; false"),
+    ]);
+    let err = err_text(&tmp, &["task", "done", "k/s", "t1"]);
+    assert!(
+        err.contains("task k/s/t1 stays in_progress: 2 of 3 acceptance criteria failed."),
+        "{err}"
+    );
+    // Every failure is reported, with its criterion, command, exit
+    // status and captured output; the passing one is not listed.
+    assert!(
+        err.contains("[1] first fails: `echo boom-one >&2; exit 7` exited with status 7"),
+        "{err}"
+    );
+    assert!(err.contains("| boom-one"), "{err}");
+    assert!(
+        err.contains("[3] last fails: `echo boom-two; false` exited with status 1"),
+        "{err}"
+    );
+    assert!(err.contains("| boom-two"), "{err}");
+    assert!(!err.contains("[2]"), "{err}");
+    assert!(err.contains("--skip-verify"), "{err}");
+    assert_eq!(
+        ok_json(&tmp, &["task", "show", "k/s", "t1"])["status"],
+        "in_progress"
+    );
+    // --force lifts phase gates, not acceptance.
+    let err = err_text(&tmp, &["--force", "task", "done", "k/s", "t1"]);
+    assert!(err.contains("acceptance criteria failed"), "{err}");
+}
+
+#[test]
+fn test_done_skip_verify_completes_and_is_recorded() {
+    let tmp = estate_with_criteria(&[("never passes", "touch should-not-run; false")]);
+    let done = ok_json(&tmp, &["task", "done", "k/s", "t1", "--skip-verify"]);
+    assert_eq!(done["status"], "done");
+    assert_eq!(done["verify_skipped"], true);
+    assert!(!tmp.path().join("should-not-run").exists());
+    let stored = ok_json(&tmp, &["task", "show", "k/s", "t1"]);
+    assert_eq!(stored["verify_skipped"], true, "skip not visible: {stored}");
+    let listed = ok_json(&tmp, &["task", "list", "k/s"]);
+    assert_eq!(listed["tasks"][0]["verify_skipped"], true);
+}
+
+/// With no criteria there is nothing to skip, so nothing is recorded.
+#[test]
+fn test_done_without_criteria_records_no_skip() {
+    let tmp = estate_with_criteria(&[]);
+    let done = ok_json(&tmp, &["task", "done", "k/s", "t1", "--skip-verify"]);
+    assert_eq!(done["status"], "done");
+    assert!(done.get("verify_skipped").is_none(), "{done}");
+}
+
+#[test]
+fn test_done_verify_timeout() {
+    let tmp = estate_with_criteria(&[("slow", "echo began; sleep 30")]);
+    let started = std::time::Instant::now();
+    let err = err_text(
+        &tmp,
+        &["task", "done", "k/s", "t1", "--verify-timeout", "1"],
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(15));
+    assert!(
+        err.contains("[1] slow: `echo began; sleep 30` timed out after 1s"),
+        "{err}"
+    );
+    assert!(err.contains("| began"), "{err}");
+    assert!(err.contains("--verify-timeout"), "{err}");
+    assert_eq!(
+        ok_json(&tmp, &["task", "show", "k/s", "t1"])["status"],
+        "in_progress"
+    );
+    let err = err_text(
+        &tmp,
+        &["task", "done", "k/s", "t1", "--verify-timeout", "0"],
+    );
+    assert!(err.contains("--verify-timeout"), "{err}");
+}
+
+/// Verify commands run where the CLI was invoked, not where the estate
+/// lives: with `--data-dir` pointing elsewhere, a relative path in the
+/// command resolves against the caller's directory.
+#[test]
+fn test_done_runs_in_callers_directory_not_estate() {
+    let estate = estate_with_criteria(&[("marker present", "test -f here.marker")]);
+    let work = tempfile::tempdir().unwrap();
+    std::fs::write(work.path().join("here.marker"), "").unwrap();
+    let out = synth(&work)
+        .args(["--session", "s1", "--data-dir"])
+        .arg(estate.path())
+        .args(["task", "done", "k/s", "t1"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

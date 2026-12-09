@@ -437,15 +437,26 @@ pub enum TaskCmd {
         #[arg(long, value_name = "NAME")]
         approved_by: Option<String>,
     },
-    /// Complete a task: in_progress -> done. Runs acceptance criteria if any.
+    /// Complete a task: in_progress -> done. Runs every acceptance
+    /// criterion's verify command in the current directory first and
+    /// refuses to complete the task if any fails.
     Done {
         /// Path in tree/spec format.
         tree_spec: String,
         /// Task ID.
         task_id: String,
-        /// Skip running acceptance criteria verify commands.
+        /// Complete the task without running the verify commands. The
+        /// skip is recorded on the task as `verify_skipped`.
         #[arg(long)]
         skip_verify: bool,
+        /// Seconds each verify command may run before it counts as failed.
+        #[arg(
+            long,
+            value_name = "SECONDS",
+            default_value_t = crate::acceptance::DEFAULT_TIMEOUT_SECS,
+            value_parser = clap::value_parser!(u64).range(1..)
+        )]
+        verify_timeout: u64,
     },
     /// Reset a task: in_progress, blocked or waiting -> pending, clearing
     /// the owner. With no task named, resets every in_progress task the

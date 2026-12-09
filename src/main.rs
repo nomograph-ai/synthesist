@@ -1,3 +1,4 @@
+mod acceptance;
 mod claim_type;
 mod cli;
 mod cmd_campaign;

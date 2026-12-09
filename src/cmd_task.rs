@@ -4,12 +4,12 @@
 //! and the gamma-index pattern subsequent task ports will mimic.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::process::Command as ShellCommand;
 
 use crate::claim_type::ClaimType;
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
+use crate::acceptance;
 use crate::cli::TaskCmd;
 use crate::store::{SynthStore, bare_props, json_out, parse_tree_spec};
 use crate::task_read::{find_task, live_tasks};
@@ -118,9 +118,10 @@ pub fn run(cmd: &TaskCmd, actor: &Actor<'_>) -> Result<()> {
             tree_spec,
             task_id,
             skip_verify,
+            verify_timeout,
         } => {
             let (tree, spec) = parse_tree_spec(tree_spec)?;
-            cmd_task_done(&tree, &spec, task_id, *skip_verify, actor)
+            cmd_task_done(&tree, &spec, task_id, *skip_verify, *verify_timeout, actor)
         }
         TaskCmd::Reset {
             tree_spec,
@@ -315,42 +316,53 @@ fn cmd_task_claim(
     json_out(&props)
 }
 
+/// `synthesist task done <tree>/<spec> <task_id> [--skip-verify]
+/// [--verify-timeout <seconds>]`.
+///
+/// Runs every acceptance criterion (see `crate::acceptance`) and
+/// refuses to complete the task when one fails. `--skip-verify`
+/// completes it without running them and records `verify_skipped` on
+/// the claim.
 fn cmd_task_done(
     tree: &str,
     spec: &str,
     task_id: &str,
     skip_verify: bool,
+    verify_timeout: u64,
     actor: &Actor<'_>,
 ) -> Result<()> {
     let mut store = SynthStore::discover_for(actor.session)?;
     let (prior_id, mut props) = load_for(&store, tree, spec, task_id, TaskAction::Done, actor)?;
-    if !skip_verify
-        && let Some(acceptance) = props.get("acceptance").and_then(|v| v.as_array()).cloned()
-    {
-        for crit in &acceptance {
-            let verify_cmd = crit
-                .get("verify_cmd")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            if verify_cmd.is_empty() {
-                continue;
-            }
-            let status = ShellCommand::new("sh")
-                .arg("-c")
-                .arg(verify_cmd)
-                .status()
-                .with_context(|| format!("run acceptance: {verify_cmd}"))?;
-            if !status.success() {
-                bail!(
-                    "acceptance check failed: {}; pass --skip-verify to override",
-                    verify_cmd
-                );
-            }
+    let acceptance = props
+        .get("acceptance")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let mut verification: Vec<Value> = Vec::new();
+    if skip_verify {
+        if !acceptance.is_empty() {
+            props["verify_skipped"] = json!(true);
         }
+    } else {
+        let timeout = std::time::Duration::from_secs(verify_timeout);
+        let outcomes = acceptance::run_all(&acceptance, timeout)?;
+        if outcomes.iter().any(|o| o.blocks()) {
+            bail!(
+                "{}",
+                acceptance::failure_report(&format!("{tree}/{spec}/{task_id}"), &outcomes, timeout)
+            );
+        }
+        verification = outcomes.iter().map(|o| o.to_json()).collect();
     }
+
     apply_status(&mut props, TaskAction::Done);
     store.append(ClaimType::Task, props.clone(), Some(prior_id))?;
-    json_out(&props)
+    let mut out = props;
+    if !verification.is_empty() {
+        out["verification"] = Value::Array(verification);
+    }
+    json_out(&out)
 }
 
 fn cmd_task_status_transition(
