@@ -1,0 +1,13 @@
+# Pins the released synthesist binary used to dogfood this repo's own
+# claims/ estate. `make build` still produces ./synthesist from source;
+# this is the stable tool on PATH.
+#
+# Pin an explicit version: the package registry still carries the legacy
+# v5.x line (pre-v1.0.0 numbering), so "latest" resolves to an old binary.
+[tools."http:synthesist"]
+version = "3.0.0"
+
+[tools."http:synthesist".platforms]
+macos-arm64 = { url = "https://gitlab.com/api/v4/projects/80084971/packages/generic/synthesist/v{{version}}/synthesist-darwin-arm64", bin = "synthesist", checksum = "sha256:ad8f3cab10d6ab4e34cc4203fa9db4a8f571588ec576711fa9f5586ac8abc25c" }
+linux-amd64 = { url = "https://gitlab.com/api/v4/projects/80084971/packages/generic/synthesist/v{{version}}/synthesist-linux-amd64", bin = "synthesist", checksum = "sha256:1bd27d7875855761da2d7f8a8209dd4f528e1a07fab62daaac7c6cce73a4f9ca" }
+linux-arm64 = { url = "https://gitlab.com/api/v4/projects/80084971/packages/generic/synthesist/v{{version}}/synthesist-linux-arm64", bin = "synthesist", checksum = "sha256:e8d030b12ba891c108e9d2ec89caec84cf710c5d76d13acd0c7132f988dbe208" }
