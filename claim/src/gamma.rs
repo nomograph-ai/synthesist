@@ -22,7 +22,14 @@
 //!   hash, file metadata), so a rebuild is skipped when the logs are
 //!   unchanged and an incremental indexer can tell appends apart.
 //! - **`meta`**: small key/value table; `signal` records the
-//!   [`heads::SIGNAL_VERSION`] that `logsig` was written with.
+//!   [`heads::SIGNAL_VERSION`] that `logsig` was written with and
+//!   `format` the [`INDEX_FORMAT`] (layout + sharing protocol).
+//!
+//! ## Sharing
+//!
+//! The on-disk index is opened read-only and shared by every process
+//! in the checkout; rebuilds are serialised by a lock file and
+//! published by rename. See `gamma_shared` for the protocol.
 //!
 //! Both POS and PSO are populated over the SCALAR and MEMBER predicates
 //! of every claim: `@type`, every string-valued module predicate
@@ -44,10 +51,13 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
+use redb::{
+    Database, ReadOnlyDatabase, ReadTransaction, ReadableDatabase, ReadableTable,
+    ReadableTableMetadata, TableDefinition, TransactionError,
+};
 use serde_json::Value;
 
-use crate::gamma_file;
+use crate::gamma_shared;
 use crate::heads;
 use crate::log::LogReader;
 
@@ -74,6 +84,15 @@ const SEP: char = '\u{1f}';
 /// this binary rebuilds again afterwards) instead of serving stale data.
 const META_SIGNAL_KEY: &str = "signal";
 
+/// meta key holding [`INDEX_FORMAT`].
+const META_FORMAT_KEY: &str = "format";
+
+/// Index format and sharing-protocol marker, recorded in `meta` by every
+/// build. An index without it (or with another value) is never served:
+/// it is rebuilt. Bump it whenever the table layout or the
+/// multi-process protocol (see `gamma_shared`) changes incompatibly.
+pub const INDEX_FORMAT: &str = "gamma-shared-1";
+
 /// The `@type` predicate key, in the compact JSON-LD form claims use.
 const TYPE_PRED: &str = "@type";
 
@@ -90,48 +109,54 @@ const ATTRIBUTED_TO_PRED: &str = "prov:wasAttributedTo";
 /// for an ephemeral in-process index used by tests. Both expose the same
 /// typed H1-H10 query surface.
 pub struct Gamma {
-    db: Database,
+    db: Handle,
     index_path: Option<PathBuf>,
+}
+
+/// The redb handle behind a [`Gamma`]: a shared read-only handle on the
+/// published on-disk index, or an owned in-memory database.
+enum Handle {
+    Shared(ReadOnlyDatabase),
+    Owned(Database),
+}
+
+impl Handle {
+    fn begin_read(&self) -> std::result::Result<ReadTransaction, TransactionError> {
+        match self {
+            Handle::Shared(db) => db.begin_read(),
+            Handle::Owned(db) => db.begin_read(),
+        }
+    }
 }
 
 impl Gamma {
     /// Open (or create) an on-disk gamma index at `index_path` and bring
     /// it into sync with the log union under `claims_dir`.
     ///
-    /// The index is a disposable cache. On open, the per-log signal the
+    /// The index is a disposable cache shared by every process working
+    /// in the same `claims/` directory. On open, the per-log signal the
     /// index was built against is compared with the logs on disk
     /// ([`heads::changes`]); a full rebuild runs only when a log was
     /// added, removed, rewritten or appended to. Every CLI command is a
     /// fresh process, so this check is what keeps the cache correct
     /// across process boundaries.
     ///
-    /// A rebuild writes a fresh index file next to `index_path` and
-    /// renames it over `index_path` (see `gamma_file`); the returned
-    /// handle then refers to the new file.
+    /// The returned handle is READ-ONLY and shared: any number of
+    /// processes read at once. A rebuild is serialised across processes
+    /// by `<index_path>.lock`, writes a fresh index file next to
+    /// `index_path` and renames it over `index_path`; a process that
+    /// finds the index stale while another rebuilds waits for that
+    /// rebuild and reuses it. Waits are bounded (see `gamma_shared`).
     pub fn open(index_path: &Path, claims_dir: &Path) -> Result<Self> {
         if let Some(parent) = index_path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create index parent {}", parent.display()))?;
         }
-        if !index_path.exists() {
-            // Cold start: build straight into a fresh file and publish
-            // it. Nothing to open (or lock) first.
-            let signal = heads::capture(claims_dir).context("capture log signal")?;
-            let (db, _stats) =
-                gamma_file::build_and_publish(index_path, |db| fill(db, claims_dir, &signal))?;
-            return Ok(Self {
-                db,
-                index_path: Some(index_path.to_path_buf()),
-            });
-        }
-        let db = Database::create(index_path)
-            .with_context(|| format!("open gamma index at {}", index_path.display()))?;
-        let mut gamma = Self {
-            db,
+        let (db, _stats) = gamma_shared::open_current(index_path, claims_dir)?;
+        Ok(Self {
+            db: Handle::Shared(db),
             index_path: Some(index_path.to_path_buf()),
-        };
-        gamma.sync(claims_dir)?;
-        Ok(gamma)
+        })
     }
 
     /// Open an ephemeral in-memory gamma index. Nothing is written to
@@ -142,7 +167,7 @@ impl Gamma {
             .create_with_backend(redb::backends::InMemoryBackend::new())
             .context("create in-memory gamma index")?;
         Ok(Self {
-            db,
+            db: Handle::Owned(db),
             index_path: None,
         })
     }
@@ -161,28 +186,43 @@ impl Gamma {
     ///
     /// Runs a full rebuild only when the logs differ from the per-log
     /// signal the index was built against, or when the index carries no
-    /// signal of the current [`heads::SIGNAL_VERSION`] (never built, or
-    /// built by another binary). Returns the rebuild stats when a rebuild
-    /// ran, or `None` when the index was already current.
+    /// signal of the current [`heads::SIGNAL_VERSION`] or format
+    /// [`INDEX_FORMAT`] (never built, or built by another binary).
+    /// Returns the rebuild stats when this call rebuilt the index, or
+    /// `None` when the index was already current (or, on disk, another
+    /// process rebuilt it while this call waited).
     ///
     /// When nothing changed but some logs had to be re-read to prove it
     /// (records captured too close to a write, or metadata that moved
     /// without a content change), their refreshed records are written
-    /// back so later checks take the metadata fast path again.
+    /// back so later checks take the metadata fast path again. On disk
+    /// that write is best effort and never waits (see `gamma_shared`).
     pub fn sync(&mut self, claims_dir: &Path) -> Result<Option<RebuildStats>> {
+        if let Some(path) = self.index_path.clone() {
+            let (db, stats) = gamma_shared::open_current(&path, claims_dir)?;
+            self.db = Handle::Shared(db);
+            return Ok(stats);
+        }
         let signal = match self.log_changes(claims_dir)? {
             None => heads::capture(claims_dir).context("capture log signal")?,
             Some(ch) if ch.is_empty() => {
-                if !ch.refreshed.is_empty() {
+                if !ch.refreshed.is_empty()
+                    && let Handle::Owned(db) = &self.db
+                {
                     // Best effort: a failed refresh only means the next
                     // check re-reads those logs.
-                    let _ = self.store_records(&ch.current, &ch.refreshed);
+                    let _ = store_records(db, &ch.current, &ch.refreshed);
                 }
                 return Ok(None);
             }
             Some(ch) => ch.current,
         };
-        let stats = self.rebuild(claims_dir, &signal)?;
+        // In memory a rebuild is simply a fresh database.
+        let db = Database::builder()
+            .create_with_backend(redb::backends::InMemoryBackend::new())
+            .context("create in-memory gamma index")?;
+        let stats = fill(&db, claims_dir, &signal)?;
+        self.db = Handle::Owned(db);
         Ok(Some(stats))
     }
 
@@ -190,11 +230,12 @@ impl Gamma {
     /// index was built against.
     ///
     /// Returns `None` when the index has no usable signal (never built,
-    /// built by a binary with another [`heads::SIGNAL_VERSION`], or a
-    /// malformed record): only a full rebuild can bring it current.
-    /// Otherwise returns the per-log change set; an incremental indexer
-    /// can apply [`heads::LogChange::Appended`] entries from their
-    /// previous length and must rebuild for anything else.
+    /// built by a binary with another [`heads::SIGNAL_VERSION`] or
+    /// [`INDEX_FORMAT`], or a malformed record): only a full rebuild can
+    /// bring it current. Otherwise returns the per-log change set; an
+    /// incremental indexer can apply [`heads::LogChange::Appended`]
+    /// entries from their previous length and must rebuild for anything
+    /// else.
     pub fn log_changes(&self, claims_dir: &Path) -> Result<Option<heads::LogChanges>> {
         let Some(stored) = self.stored_signal()? else {
             return Ok(None);
@@ -203,84 +244,12 @@ impl Gamma {
         Ok(Some(ch))
     }
 
-    /// Full rebuild from the log union, regardless of the stored signal.
-    ///
-    /// Builds a complete index into a FRESH database and swaps it in;
-    /// the old one is never cleared in place (that left every old page
-    /// in the file next to the new ones, so the file only grew). On disk
-    /// the fresh database is a uniquely named temp file next to the
-    /// index, atomically renamed over it once committed (see
-    /// `gamma_file::build_and_publish`); in memory it simply replaces
-    /// `self.db`.
-    ///
-    /// `signal` must have been captured BEFORE this call reads the logs,
-    /// so the index always holds at least what the signal vouches for.
-    fn rebuild(&mut self, claims_dir: &Path, signal: &heads::LogSignal) -> Result<RebuildStats> {
-        match self.index_path.clone() {
-            Some(path) => {
-                let (db, stats) =
-                    gamma_file::build_and_publish(&path, |db| fill(db, claims_dir, signal))?;
-                self.db = db;
-                Ok(stats)
-            }
-            None => {
-                let db = Database::builder()
-                    .create_with_backend(redb::backends::InMemoryBackend::new())
-                    .context("create in-memory gamma index")?;
-                let stats = fill(&db, claims_dir, signal)?;
-                self.db = db;
-                Ok(stats)
-            }
-        }
-    }
-
     /// The per-log signal recorded by the last rebuild, or `None` when
-    /// the index has none of the current [`heads::SIGNAL_VERSION`].
+    /// the index has none of the current [`heads::SIGNAL_VERSION`] and
+    /// [`INDEX_FORMAT`].
     pub fn stored_signal(&self) -> Result<Option<heads::LogSignal>> {
         let r = self.db.begin_read().context("begin gamma read txn")?;
-        let meta = match r.open_table(META) {
-            Ok(t) => t,
-            // Table absent => never built.
-            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
-            Err(e) => return Err(e).context("open meta table"),
-        };
-        let version = meta
-            .get(META_SIGNAL_KEY)
-            .context("read signal version from meta")?
-            .map(|v| v.value().to_string());
-        if version.as_deref() != Some(heads::SIGNAL_VERSION) {
-            return Ok(None);
-        }
-        let logs = match r.open_table(LOGS) {
-            Ok(t) => t,
-            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
-            Err(e) => return Err(e).context("open logsig table"),
-        };
-        let mut sig = heads::LogSignal::default();
-        for item in logs.iter().context("scan logsig table")? {
-            let (k, v) = item.context("read logsig entry")?;
-            let Some(rec) = heads::LogRecord::decode(v.value()) else {
-                return Ok(None);
-            };
-            sig.logs.insert(k.value().to_string(), rec);
-        }
-        Ok(Some(sig))
-    }
-
-    /// Overwrite the stored records of `keys` with those in `signal`.
-    fn store_records(&self, signal: &heads::LogSignal, keys: &[String]) -> Result<()> {
-        let w = self.db.begin_write().context("begin gamma write txn")?;
-        {
-            let mut logs = w.open_table(LOGS).context("open logsig table")?;
-            for k in keys {
-                if let Some(rec) = signal.logs.get(k) {
-                    logs.insert(k.as_str(), rec.encode().as_str())
-                        .context("update logsig record")?;
-                }
-            }
-        }
-        w.commit().context("commit logsig refresh")?;
-        Ok(())
+        stored_signal_in(&r)
     }
 
     // -- raw index access used by the typed helpers --------------------
@@ -862,6 +831,66 @@ pub fn is_canonical_datetime(s: &str) -> bool {
         && b[23] == b'Z'
 }
 
+/// The per-log signal recorded in the index read by `r`, or `None` when
+/// it has none of the current [`heads::SIGNAL_VERSION`] and
+/// [`INDEX_FORMAT`].
+pub(crate) fn stored_signal_in(r: &ReadTransaction) -> Result<Option<heads::LogSignal>> {
+    let meta = match r.open_table(META) {
+        Ok(t) => t,
+        // Table absent => never built.
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+        Err(e) => return Err(e).context("open meta table"),
+    };
+    let format = meta
+        .get(META_FORMAT_KEY)
+        .context("read index format from meta")?
+        .map(|v| v.value().to_string());
+    if format.as_deref() != Some(INDEX_FORMAT) {
+        return Ok(None);
+    }
+    let version = meta
+        .get(META_SIGNAL_KEY)
+        .context("read signal version from meta")?
+        .map(|v| v.value().to_string());
+    if version.as_deref() != Some(heads::SIGNAL_VERSION) {
+        return Ok(None);
+    }
+    let logs = match r.open_table(LOGS) {
+        Ok(t) => t,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+        Err(e) => return Err(e).context("open logsig table"),
+    };
+    let mut sig = heads::LogSignal::default();
+    for item in logs.iter().context("scan logsig table")? {
+        let (k, v) = item.context("read logsig entry")?;
+        let Some(rec) = heads::LogRecord::decode(v.value()) else {
+            return Ok(None);
+        };
+        sig.logs.insert(k.value().to_string(), rec);
+    }
+    Ok(Some(sig))
+}
+
+/// Overwrite the stored records of `keys` in `db` with those in `signal`.
+pub(crate) fn store_records(
+    db: &Database,
+    signal: &heads::LogSignal,
+    keys: &[String],
+) -> Result<()> {
+    let w = db.begin_write().context("begin gamma write txn")?;
+    {
+        let mut logs = w.open_table(LOGS).context("open logsig table")?;
+        for k in keys {
+            if let Some(rec) = signal.logs.get(k) {
+                logs.insert(k.as_str(), rec.encode().as_str())
+                    .context("update logsig record")?;
+            }
+        }
+    }
+    w.commit().context("commit logsig refresh")?;
+    Ok(())
+}
+
 /// Index a single triple into both POS and PSO.
 fn insert_triple(
     pos: &mut redb::Table<&str, ()>,
@@ -926,7 +955,11 @@ fn doc_string_array(doc: &Value, pred: &str) -> Vec<String> {
 /// Ingest the log union under `claims_dir` into `db`, which must be a
 /// FRESH (empty) database, and record the per-log `signal` (captured
 /// before this call) in `logsig`. One write transaction.
-fn fill(db: &Database, claims_dir: &Path, signal: &heads::LogSignal) -> Result<RebuildStats> {
+pub(crate) fn fill(
+    db: &Database,
+    claims_dir: &Path,
+    signal: &heads::LogSignal,
+) -> Result<RebuildStats> {
     let reader = LogReader::new(claims_dir)?;
 
     let mut claims_loaded = 0usize;
@@ -991,6 +1024,8 @@ fn fill(db: &Database, claims_dir: &Path, signal: &heads::LogSignal) -> Result<R
         }
         meta.insert(META_SIGNAL_KEY, heads::SIGNAL_VERSION)
             .context("record signal version in meta")?;
+        meta.insert(META_FORMAT_KEY, INDEX_FORMAT)
+            .context("record index format in meta")?;
     }
     w.commit().context("commit gamma rebuild")?;
 

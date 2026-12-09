@@ -1,4 +1,5 @@
-//! Advisory whole-file locks for the per-asserter claim logs.
+//! Advisory whole-file locks for the per-asserter claim logs, and for
+//! the gamma index's rebuild lock file (`gamma_shared`).
 //!
 //! The lock is BSD `flock(2)` on the log file itself, not `fcntl` record
 //! locks and not a separate lock file:
@@ -27,6 +28,12 @@ use std::io;
 /// Block until an exclusive lock on `file` is held.
 pub(crate) fn lock_exclusive(file: &File) -> io::Result<()> {
     imp::flock(file, imp::LOCK_EX)
+}
+
+/// Take an exclusive lock on `file` if no other handle holds one.
+/// Returns `Ok(false)` instead of blocking when it is held elsewhere.
+pub(crate) fn try_lock_exclusive(file: &File) -> io::Result<bool> {
+    imp::try_flock(file, imp::LOCK_EX)
 }
 
 /// Block until a shared lock on `file` is held.
@@ -77,6 +84,14 @@ mod imp {
             }
         }
     }
+
+    pub(super) fn try_flock(file: &File, op: i32) -> io::Result<bool> {
+        match flock(file, op | libc::LOCK_NB) {
+            Ok(()) => Ok(true),
+            Err(e) if e.raw_os_error() == Some(libc::EWOULDBLOCK) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
 }
 
 #[cfg(not(unix))]
@@ -90,6 +105,10 @@ mod imp {
 
     pub(super) fn flock(_file: &File, _op: i32) -> io::Result<()> {
         Ok(())
+    }
+
+    pub(super) fn try_flock(_file: &File, _op: i32) -> io::Result<bool> {
+        Ok(true)
     }
 }
 
