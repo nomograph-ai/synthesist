@@ -46,6 +46,11 @@ redb = "5"
 # `claims/changes/*.amc` logs through `store::Store::open`.
 automerge = "0.12"
 
+# flock(2) for the per-log append lock (src/filelock.rs). The MSRV
+# (1.88) predates std's File::lock; libc was already in Cargo.lock.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile = "=3.27.0"
 proptest = "=1.12.0"

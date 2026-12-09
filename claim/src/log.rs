@@ -4,30 +4,67 @@
 //! `claims/<asserter-dir>/log.jsonl`. Each line is a compact JSON-LD
 //! claim terminated by a newline.
 //!
-//! ## Atomic write strategy
+//! ## Write strategy: locked append
 //!
-//! JSONL append is not directly atomic on POSIX: two concurrent
-//! writers at end-of-file can interleave bytes. The safe pattern used
-//! here is:
+//! Several processes may append to one log at once (an agent and its
+//! sub-agent sharing a session, a retried command). Each append:
 //!
-//! 1. Read the existing `log.jsonl` into memory (if it exists).
-//! 2. Write a new `log.jsonl.tmp` containing all prior lines plus the
-//!    new line.
-//! 3. `fsync` the temp file so its data is on disk.
-//! 4. `rename` the temp file over `log.jsonl` (POSIX `rename(2)` is
-//!    atomic; the inode swap is all-or-nothing).
-//! 5. `fsync` the asserter directory so the rename itself is durable.
+//! 1. Opens `log.jsonl` with `O_APPEND` (creating it if absent).
+//! 2. Takes an exclusive advisory `flock` on it (see `filelock`),
+//!    waiting for any other writer, then re-checks that the path still
+//!    names the locked file (it may have been replaced by a rename; if
+//!    so, reopen and retry).
+//! 3. Reads the last byte of the file. If the file is non-empty and
+//!    does not end in `\n`, the tail is a torn line (see below) and a
+//!    `\n` is prepended to the new line.
+//! 4. Writes the whole line (`[\n]<json>\n`) in one `write_all` and
+//!    `fsync`s the file; if the file was empty it also `fsync`s the
+//!    asserter directory so a newly created file's entry is durable.
+//! 5. Closes the file, which releases the lock.
 //!
-//! After a crash, the log file is either at the prior state (if the
-//! crash happened before step 4) or at the new state (if the crash
-//! happened after step 4). The temp file `log.jsonl.tmp` may exist on
-//! disk but is never mistaken for a real log file by readers that
-//! look only for `log.jsonl`.
+//! The cost of an append is independent of log size: nothing is read
+//! except the last byte.
 //!
-//! The strategy is load-bearing: do not remove the temp+rename even if
-//! simpler alternatives (e.g., O_APPEND) seem sufficient. O_APPEND is
-//! not crash-safe because the OS can write a partial line before the
-//! process is killed.
+//! ### Torn tails (crash recovery)
+//!
+//! A writer killed mid-write, or a full disk, can leave a final line
+//! with no `\n`. That line was never acknowledged (its `append` did not
+//! return `Ok`). The recovery rule is append-only:
+//!
+//! - The next append terminates the fragment with `\n` before writing
+//!   its own line, so it never glues onto the fragment. The fragment
+//!   stays in the file as its own line; no byte is ever removed.
+//! - Readers treat the fragment exactly as any other unparseable line:
+//!   [`ClaimIter`] yields an `Err` for it and continues. If the
+//!   unterminated tail happens to be a complete JSON object (a hand
+//!   edit that dropped the final newline), it parses and is kept.
+//!
+//! Removing the fragment instead (truncating to the last `\n`) was
+//! rejected: the `heads` staleness signal is a per-file line count, and
+//! truncate-then-append would leave the count unchanged while the
+//! content changed, so a cached index could miss the new claim.
+//!
+//! ### Readers see whole appends only
+//!
+//! Readers do not hold the lock while reading. When [`ClaimIter`] opens
+//! a log it takes a shared lock just long enough to read the file
+//! length, then reads only up to that length. A writer holds the
+//! exclusive lock for its whole write, so that length always falls on
+//! a line boundary: a reader never sees a half-written line from a
+//! live writer.
+//!
+//! ### Older binaries
+//!
+//! Binaries before this change appended by rewriting the whole log to a
+//! fixed `log.jsonl.tmp` and renaming it over `log.jsonl`, without a
+//! lock. This writer never reads, writes or deletes `log.jsonl.tmp`, so
+//! a leftover one is harmless (readers only open `log.jsonl`); it is not
+//! deleted because an old binary may be using it at that moment. An old
+//! binary running beside a new one ignores the lock: its rename can
+//! still drop a line a new writer appended between the old binary's read
+//! and its rename, the same loss two old binaries already suffer with
+//! each other. New writers never touch the temp file, so they cause no
+//! new failures in old ones.
 //!
 //! ## Asserter directory naming
 //!
@@ -53,8 +90,10 @@
 
 use anyhow::{Context, Result, bail};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+
+use crate::filelock;
 
 use serde_json::Value;
 
@@ -81,7 +120,9 @@ impl std::fmt::Display for ClaimId {
 /// per-asserter log file inside a claims directory.
 ///
 /// The writer does not hold any open file handle; each [`Self::append`]
-/// call opens, writes, and closes the file atomically via temp+rename.
+/// call opens the log, appends one whole line under an exclusive lock,
+/// `fsync`s, and closes it. Safe for concurrent writers to one log, in
+/// one process or many (see the module docs).
 pub struct LogWriter {
     claims_dir: PathBuf,
 }
@@ -176,83 +217,143 @@ impl LogWriter {
         }
 
         let log_path = asserter_dir.join("log.jsonl");
-        let tmp_path = asserter_dir.join("log.jsonl.tmp");
 
         // -- Serialize the new claim line --
-        let new_line = serde_json::to_string(doc)
-            .context("failed to serialize claim document to JSON")?
-            + "\n";
-
-        // -- Atomic append via read-existing + write-tmp + rename --
         //
-        // Read the current log file if it exists.
-        let existing: Vec<u8> = if log_path.exists() {
-            let mut buf = Vec::new();
-            File::open(&log_path)
-                .with_context(|| format!("failed to open log for reading: {}", log_path.display()))?
-                .read_to_end(&mut buf)
-                .with_context(|| format!("failed to read log: {}", log_path.display()))?;
-            buf
-        } else {
-            Vec::new()
-        };
+        // Compact serde_json output never contains a raw newline (string
+        // newlines are escaped), so this is exactly one line.
+        let json = serde_json::to_vec(doc).context("failed to serialize claim document to JSON")?;
 
-        // Write existing content plus the new line to the temp file.
-        {
-            let mut tmp = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&tmp_path)
+        // -- Locked O_APPEND write (see module docs) --
+        let mut file = open_locked(&log_path)?;
+        let len = file
+            .metadata()
+            .with_context(|| format!("failed to stat log: {}", log_path.display()))?
+            .len();
+        let torn_tail = len > 0
+            && last_byte(&mut file, len)
+                .with_context(|| format!("failed to read log tail: {}", log_path.display()))?
+                != b'\n';
+
+        let mut buf = Vec::with_capacity(json.len() + 2);
+        if torn_tail {
+            // Terminate the unacknowledged fragment so it stays its own
+            // (unparseable) line instead of absorbing ours.
+            buf.push(b'\n');
+        }
+        buf.extend_from_slice(&json);
+        buf.push(b'\n');
+
+        file.write_all(&buf)
+            .with_context(|| format!("failed to append to log: {}", log_path.display()))?;
+        file.sync_all()
+            .with_context(|| format!("failed to fsync log: {}", log_path.display()))?;
+
+        // A file that was empty may have just been created: make its
+        // directory entry durable too. Done under the lock, so whichever
+        // writer appends first to a new file covers every later one.
+        if len == 0 {
+            File::open(&asserter_dir)
+                .and_then(|d| d.sync_all())
                 .with_context(|| {
                     format!(
-                        "failed to open tmp file for writing: {}",
-                        tmp_path.display()
+                        "failed to fsync asserter directory: {}",
+                        asserter_dir.display()
                     )
                 })?;
-            tmp.write_all(&existing).with_context(|| {
-                format!(
-                    "failed to write existing content to tmp: {}",
-                    tmp_path.display()
-                )
-            })?;
-            tmp.write_all(new_line.as_bytes()).with_context(|| {
-                format!("failed to write new line to tmp: {}", tmp_path.display())
-            })?;
-            tmp.flush()
-                .with_context(|| format!("failed to flush tmp: {}", tmp_path.display()))?;
-            // fsync the temp file data before rename.
-            tmp.sync_all()
-                .with_context(|| format!("failed to fsync tmp: {}", tmp_path.display()))?;
         }
 
-        // Atomic rename: log.jsonl.tmp -> log.jsonl.
-        fs::rename(&tmp_path, &log_path).with_context(|| {
-            format!(
-                "failed to rename {} to {}",
-                tmp_path.display(),
-                log_path.display()
-            )
-        })?;
-
-        // fsync the directory to make the rename durable.
-        {
-            let dir_fd = File::open(&asserter_dir).with_context(|| {
-                format!(
-                    "failed to open asserter directory for fsync: {}",
-                    asserter_dir.display()
-                )
-            })?;
-            dir_fd.sync_all().with_context(|| {
-                format!(
-                    "failed to fsync asserter directory: {}",
-                    asserter_dir.display()
-                )
-            })?;
-        }
-
+        // Dropping `file` closes it and releases the lock.
         Ok(ClaimId(claim_id))
     }
+}
+
+/// How many times [`open_locked`] reopens a log that was replaced under
+/// it before giving up. Each retry means another process renamed or
+/// recreated the file between our open and our lock; a handful is
+/// plenty unless something is rewriting it in a tight loop.
+const REOPEN_ATTEMPTS: usize = 64;
+
+/// Open `log_path` for append (creating it if absent) and hold an
+/// exclusive lock on it.
+///
+/// After the lock is held, checks that `log_path` still names the
+/// locked file. An older binary's temp+rename, a `git checkout`, or a
+/// delete can replace the file between open and lock; appending to the
+/// orphaned inode would lose the line, so reopen and retry instead.
+fn open_locked(log_path: &Path) -> Result<File> {
+    for _ in 0..REOPEN_ATTEMPTS {
+        let file = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .create(true)
+            .open(log_path)
+            .with_context(|| format!("failed to open log for append: {}", log_path.display()))?;
+        if let Err(e) = filelock::lock_exclusive(&file) {
+            if filelock::is_unsupported(&e) {
+                // The filesystem has no flock: keep the pre-lock
+                // single-writer behaviour rather than refusing to write.
+                return Ok(file);
+            }
+            return Err(e).with_context(|| format!("failed to lock log: {}", log_path.display()));
+        }
+        if still_names(&file, log_path)
+            .with_context(|| format!("failed to stat log: {}", log_path.display()))?
+        {
+            return Ok(file);
+        }
+    }
+    bail!(
+        "log {} kept being replaced while waiting for its lock; retry the append",
+        log_path.display()
+    )
+}
+
+/// True when `path` currently refers to the same file as `file`.
+#[cfg(unix)]
+fn still_names(file: &File, path: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let held = file.metadata()?;
+    match fs::metadata(path) {
+        Ok(now) => Ok(now.dev() == held.dev() && now.ino() == held.ino()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Non-Unix targets have no lock (see `filelock`); assume unchanged.
+#[cfg(not(unix))]
+fn still_names(_file: &File, _path: &Path) -> std::io::Result<bool> {
+    Ok(true)
+}
+
+/// Read the byte at offset `len - 1`. `len` must be non-zero.
+///
+/// The handle is in append mode, so moving the read position here does
+/// not affect where the next write lands.
+fn last_byte(file: &mut File, len: u64) -> std::io::Result<u8> {
+    let mut b = [0u8; 1];
+    file.seek(SeekFrom::Start(len - 1))?;
+    file.read_exact(&mut b)?;
+    Ok(b[0])
+}
+
+/// Length of `file` as seen with no append in progress.
+///
+/// Takes a shared lock for just the `stat`, so a concurrent writer's
+/// line is either entirely inside the returned length or entirely
+/// outside it. If locking fails, falls back to the unlocked length:
+/// that can include a partial line, which then reads as one malformed
+/// line, the pre-lock behaviour.
+fn settled_len(file: &File) -> std::io::Result<u64> {
+    let locked = filelock::lock_shared(file).is_ok();
+    let len = file.metadata().map(|m| m.len());
+    if locked {
+        // Closing the handle would also release it; readers keep the
+        // handle open while iterating, so release now.
+        let _ = filelock::unlock(file);
+    }
+    len
 }
 
 /// Reject any asserter string that would escape the per-asserter claims
@@ -388,7 +489,7 @@ impl LogReader {
 /// directories), inner over lines within each log file.
 pub struct ClaimIter {
     sources: std::vec::IntoIter<PathBuf>,
-    current_lines: Option<std::io::Lines<std::io::BufReader<fs::File>>>,
+    current_lines: Option<std::io::Lines<std::io::BufReader<std::io::Take<fs::File>>>>,
 }
 
 impl ClaimIter {
@@ -405,7 +506,14 @@ impl ClaimIter {
         match fs::File::open(&path) {
             Ok(f) => {
                 use std::io::BufRead;
-                let reader = std::io::BufReader::new(f);
+                // Read only up to a length taken while no append was in
+                // progress, so a live writer's line is seen whole or not
+                // at all (see module docs). Lines appended after this
+                // point are left for the next read.
+                // If even `stat` fails, read to EOF as before rather than
+                // dropping the file.
+                let len = settled_len(&f).unwrap_or(u64::MAX);
+                let reader = std::io::BufReader::new(f.take(len));
                 self.current_lines = Some(reader.lines());
                 Some(())
             }
@@ -801,6 +909,240 @@ mod tests {
             raw.last().copied(),
             Some(b'\n'),
             "log file must end with a newline"
+        );
+    }
+
+    // -- Crash recovery: a torn trailing line (writer killed mid-write)
+    //    is terminated, not glued onto, and readers report it as one
+    //    malformed line exactly as they do any unparseable line. --
+    #[test]
+    fn append_after_torn_tail_does_not_glue_onto_fragment() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("user-local-agd");
+        fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("log.jsonl");
+        let good = serde_json::to_string(&make_claim(
+            "synthesist:claim/before",
+            "asserter:user:local:agd",
+        ))
+        .unwrap();
+        let full = serde_json::to_string(&make_claim(
+            "synthesist:claim/torn",
+            "asserter:user:local:agd",
+        ))
+        .unwrap();
+        let fragment = &full[..full.len() / 2];
+        fs::write(&log_path, format!("{good}\n{fragment}")).unwrap();
+
+        // Readers before recovery: one good claim, one error.
+        let before: Vec<Result<Claim>> =
+            LogReader::new(tmp.path()).unwrap().iter_claims().collect();
+        assert_eq!(before.len(), 2);
+        assert!(before[0].is_ok());
+        assert!(before[1].is_err(), "torn fragment must read as malformed");
+
+        let writer = LogWriter::new(tmp.path()).unwrap();
+        writer
+            .append(
+                "user:local:agd",
+                &make_claim("synthesist:claim/after", "asserter:user:local:agd"),
+            )
+            .unwrap();
+
+        let raw = fs::read_to_string(&log_path).unwrap();
+        // Bytes before the append are untouched; the append is pure.
+        assert!(raw.starts_with(&format!("{good}\n{fragment}\n")), "{raw}");
+        assert!(raw.ends_with('\n'));
+        let lines: Vec<&str> = raw.lines().collect();
+        assert_eq!(lines, vec![good.as_str(), fragment, lines[2]]);
+        let after: Value = serde_json::from_str(lines[2]).unwrap();
+        assert_eq!(after["@id"], "synthesist:claim/after");
+
+        // Readers after recovery: good, error (the fragment), good.
+        let results: Vec<Result<Claim>> =
+            LogReader::new(tmp.path()).unwrap().iter_claims().collect();
+        assert_eq!(results.len(), 3);
+        assert_eq!(
+            results[0].as_ref().unwrap().id.as_str(),
+            "synthesist:claim/before"
+        );
+        assert!(results[1].is_err());
+        assert_eq!(
+            results[2].as_ref().unwrap().id.as_str(),
+            "synthesist:claim/after"
+        );
+    }
+
+    // -- A complete claim missing only its final newline (hand edit)
+    //    survives: it is terminated and still parses. --
+    #[test]
+    fn append_after_unterminated_complete_line_keeps_it() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("user-local-agd");
+        fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("log.jsonl");
+        let whole = serde_json::to_string(&make_claim(
+            "synthesist:claim/no-newline",
+            "asserter:user:local:agd",
+        ))
+        .unwrap();
+        fs::write(&log_path, &whole).unwrap();
+
+        LogWriter::new(tmp.path())
+            .unwrap()
+            .append(
+                "user:local:agd",
+                &make_claim("synthesist:claim/next", "asserter:user:local:agd"),
+            )
+            .unwrap();
+
+        let ids: Vec<String> = LogReader::new(tmp.path())
+            .unwrap()
+            .iter_claims()
+            .map(|r| r.unwrap().id.0)
+            .collect();
+        assert_eq!(
+            ids,
+            vec!["synthesist:claim/no-newline", "synthesist:claim/next"]
+        );
+    }
+
+    // -- A leftover `log.jsonl.tmp` from an older binary (which appended
+    //    via temp+rename) is ignored by the writer and every reader, and
+    //    left in place (an old binary may still be using it). --
+    #[test]
+    fn leftover_tmp_file_is_ignored_and_untouched() {
+        let tmp = TempDir::new().unwrap();
+        let writer = LogWriter::new(tmp.path()).unwrap();
+        writer
+            .append(
+                "user:local:agd",
+                &make_claim("synthesist:claim/one", "asserter:user:local:agd"),
+            )
+            .unwrap();
+        let dir = tmp.path().join("user-local-agd");
+        let stale = dir.join("log.jsonl.tmp");
+        let junk = "{\"half a snapshot\n{ not json at all";
+        fs::write(&stale, junk).unwrap();
+
+        writer
+            .append(
+                "user:local:agd",
+                &make_claim("synthesist:claim/two", "asserter:user:local:agd"),
+            )
+            .unwrap();
+
+        assert_eq!(fs::read_to_string(&stale).unwrap(), junk);
+        let raw = fs::read_to_string(dir.join("log.jsonl")).unwrap();
+        assert_eq!(raw.lines().count(), 2);
+        let ids: Vec<String> = LogReader::new(tmp.path())
+            .unwrap()
+            .iter_claims()
+            .map(|r| r.unwrap().id.0)
+            .collect();
+        assert_eq!(ids, vec!["synthesist:claim/one", "synthesist:claim/two"]);
+    }
+
+    // -- No dedupe: appending an already-present @id writes it again,
+    //    as the temp+rename writer did. Dedup is the reader's job. --
+    #[test]
+    fn append_does_not_dedupe_repeated_id() {
+        let tmp = TempDir::new().unwrap();
+        let writer = LogWriter::new(tmp.path()).unwrap();
+        let doc = make_claim("synthesist:claim/same", "asserter:user:local:agd");
+        writer.append("user:local:agd", &doc).unwrap();
+        writer.append("user:local:agd", &doc).unwrap();
+        let raw = fs::read_to_string(tmp.path().join("user-local-agd/log.jsonl")).unwrap();
+        assert_eq!(raw.lines().count(), 2);
+    }
+
+    // -- Threads in one process each appending through their own
+    //    writer: flock is per open file, so they serialize too. --
+    #[test]
+    fn concurrent_threads_keep_every_line() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().to_path_buf();
+        let handles: Vec<_> = (0..8)
+            .map(|t| {
+                let root = root.clone();
+                std::thread::spawn(move || {
+                    let w = LogWriter::new(&root).unwrap();
+                    for i in 0..40 {
+                        let id = format!("synthesist:claim/t{t}-{i}");
+                        w.append(
+                            "user:local:agd",
+                            &make_claim(&id, "asserter:user:local:agd"),
+                        )
+                        .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let mut ids: Vec<String> = LogReader::new(&root)
+            .unwrap()
+            .iter_claims()
+            .map(|r| r.unwrap().id.0)
+            .collect();
+        assert_eq!(ids.len(), 320);
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 320);
+    }
+
+    // -- A reader that opens a log while a writer holds the lock mid-line
+    //    waits for the line to finish instead of reading half of it. The
+    //    "writer" here is driven by hand so the half-written state is
+    //    deterministic. --
+    #[cfg(unix)]
+    #[test]
+    fn reader_never_sees_a_partial_line_from_a_live_writer() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().to_path_buf();
+        let writer = LogWriter::new(&root).unwrap();
+        writer
+            .append(
+                "user:local:agd",
+                &make_claim("synthesist:claim/first", "asserter:user:local:agd"),
+            )
+            .unwrap();
+        let log_path = root.join("user-local-agd/log.jsonl");
+        let line = serde_json::to_string(&make_claim(
+            "synthesist:claim/second",
+            "asserter:user:local:agd",
+        ))
+        .unwrap()
+            + "\n";
+
+        let mut f = open_locked(&log_path).unwrap();
+        let (half, rest) = line.as_bytes().split_at(line.len() / 2);
+        f.write_all(half).unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let r_root = root.clone();
+        let reader = std::thread::spawn(move || {
+            tx.send(()).unwrap();
+            LogReader::new(&r_root)
+                .unwrap()
+                .iter_claims()
+                .map(|r| r.map(|c| c.id.0))
+                .collect::<Vec<_>>()
+        });
+        rx.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        f.write_all(rest).unwrap();
+        drop(f); // releases the lock
+
+        let got = reader.join().unwrap();
+        let ids: Vec<String> = got
+            .into_iter()
+            .map(|r| r.expect("reader saw a partial line"))
+            .collect();
+        assert_eq!(
+            ids,
+            vec!["synthesist:claim/first", "synthesist:claim/second"]
         );
     }
 
