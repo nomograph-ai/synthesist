@@ -36,7 +36,6 @@ pub enum TaskAction {
 const OPEN: &[&str] = &["pending", "in_progress", "blocked", "waiting"];
 
 impl TaskAction {
-    #[cfg(test)]
     pub const ALL: [TaskAction; 8] = [
         TaskAction::Claim,
         TaskAction::Done,
@@ -112,6 +111,17 @@ pub fn check_transition(path: &str, status: &str, action: TaskAction) -> Result<
         action.command(),
         accepted.join(", "),
     );
+}
+
+/// Whether some command moves a task from status `old` to `new` under
+/// the transition table. Used to audit history written before the
+/// rules existed; a step that keeps the status is legal when a
+/// status-preserving command (update, acceptance) accepts it.
+pub fn step_is_legal(old: &str, new: &str) -> bool {
+    let (old, new) = (effective_status(old), effective_status(new));
+    TaskAction::ALL.iter().any(|action| {
+        action.accepted_from().contains(&old) && action.resulting_status().unwrap_or(old) == new
+    })
 }
 
 /// Who is running a task command: the session it is attributed to and
@@ -258,6 +268,20 @@ mod tests {
             err,
             "task k/s/t1 is pending; `task done` is accepted only from: in_progress."
         );
+    }
+
+    #[test]
+    fn step_legality_follows_the_table() {
+        assert!(step_is_legal("pending", "in_progress"));
+        assert!(step_is_legal("in_progress", "done"));
+        assert!(step_is_legal("blocked", "pending"));
+        assert!(step_is_legal("in_progress", "in_progress"));
+        assert!(step_is_legal("", "in_progress"));
+        assert!(!step_is_legal("pending", "done"));
+        assert!(!step_is_legal("done", "cancelled"));
+        assert!(!step_is_legal("done", "done"));
+        assert!(!step_is_legal("cancelled", "pending"));
+        assert!(step_is_legal("pending", "pending"));
     }
 
     #[test]

@@ -17,6 +17,7 @@ mod cmd_spec;
 mod cmd_surface;
 mod cmd_task;
 mod cmd_tree;
+mod history_check;
 mod integrity;
 mod migrations;
 mod output;

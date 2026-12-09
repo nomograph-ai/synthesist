@@ -118,6 +118,8 @@ pub fn cmd_check() -> Result<()> {
     check_schema_walk(&store, &mut issues).context("schema integrity walk")?;
     check_dangling_supersedes(&store, &mut issues).context("dangling supersedes check")?;
     check_dangling_depends_on(&store, &mut issues).context("dangling task depends_on check")?;
+    crate::history_check::check_history(&store, &mut issues)
+        .context("history check against current rules")?;
 
     let errors = issues.iter().filter(|i| i["level"] == "error").count();
     let warnings = issues.iter().filter(|i| i["level"] == "warn").count();

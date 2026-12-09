@@ -1,0 +1,424 @@
+//! `synthesist check` warnings for history the current rules would
+//! refuse.
+//!
+//! The lifecycle rules (`crate::task_rules`, `crate::parents`) judge new
+//! writes only, so an estate written before them keeps working: reads
+//! never fail on it. These checks make the leftovers visible instead.
+//! Everything here is a warning; none of it fails `check`.
+//!
+//! - `illegal_transition`: a task was moved between two statuses by a
+//!   step no command accepts now (for example pending -> done).
+//! - `done_with_unmet_dependencies`: a done task depends on a task that
+//!   is not done.
+//! - `orphan_tree` / `orphan_spec`: live claims name a tree with no Tree
+//!   claim, or a spec with no Spec claim.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use anyhow::Result;
+use serde_json::{Value, json};
+
+use crate::integrity::{doc_id, v3_to_v2_props};
+use crate::store::{SynthStore, bare_props, short_claim_id};
+use crate::task_rules;
+use crate::wire_format as wf;
+
+/// Append every history warning for `store` to `issues`.
+pub fn check_history(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> {
+    illegal_transitions(store, issues)?;
+    done_with_unmet_dependencies(store, issues)?;
+    orphans(store, issues)?;
+    Ok(())
+}
+
+fn str_of<'a>(props: &'a Value, key: &str) -> &'a str {
+    props.get(key).and_then(|v| v.as_str()).unwrap_or("")
+}
+
+/// Walk every Task claim that supersedes another Task claim and flag
+/// the status steps the transition table does not contain.
+fn illegal_transitions(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> {
+    let task_type = wf::type_iri("task");
+    let tasks: Vec<Value> = store
+        .iter_claims()?
+        .filter(|doc| doc.get("@type").and_then(|v| v.as_str()) == Some(task_type.as_str()))
+        .collect();
+    let by_id: HashMap<String, Value> = tasks
+        .iter()
+        .map(|doc| (doc_id(doc), v3_to_v2_props(doc)))
+        .collect();
+
+    let mut found: Vec<(String, Value)> = Vec::new();
+    for doc in &tasks {
+        let Some(prior_iri) = doc.get(wf::SUPERSEDES_PRED).and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(prior) = by_id.get(&short_claim_id(prior_iri)) else {
+            continue;
+        };
+        let props = v3_to_v2_props(doc);
+        let (old, new) = (str_of(prior, "status"), str_of(&props, "status"));
+        if task_rules::step_is_legal(old, new) {
+            continue;
+        }
+        let path = format!(
+            "{}/{}/{}",
+            str_of(&props, "tree"),
+            str_of(&props, "spec"),
+            str_of(&props, "id")
+        );
+        let (old, new) = (
+            task_rules::effective_status(old),
+            task_rules::effective_status(new),
+        );
+        let message = if old == new {
+            format!("task {path} was rewritten while {old}; the current rules treat {old} as final")
+        } else {
+            format!(
+                "task {path} went from {old} to {new}; no command accepts that step under the current rules"
+            )
+        };
+        found.push((
+            format!("{path} {}", doc_id(doc)),
+            json!({
+                "level": "warn",
+                "kind": "illegal_transition",
+                "claim_id": doc_id(doc),
+                "claim_type": "task",
+                "message": message,
+            }),
+        ));
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    issues.extend(found.into_iter().map(|(_, issue)| issue));
+    Ok(())
+}
+
+/// Flag live done tasks with a live dependency that is not done. A
+/// dependency that does not exist at all is already an error
+/// (`dangling_depends_on`).
+fn done_with_unmet_dependencies(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> {
+    let tasks = crate::cmd_init::live_task_props(store)?;
+    let status: HashMap<(&str, &str, &str), &str> = tasks
+        .iter()
+        .map(|t| {
+            (
+                (str_of(t, "tree"), str_of(t, "spec"), str_of(t, "id")),
+                str_of(t, "status"),
+            )
+        })
+        .collect();
+    let mut found: Vec<(String, Value)> = Vec::new();
+    for task in tasks.iter().filter(|t| str_of(t, "status") == "done") {
+        let (tree, spec, id) = (
+            str_of(task, "tree"),
+            str_of(task, "spec"),
+            str_of(task, "id"),
+        );
+        let unmet: Vec<String> = task
+            .get("depends_on")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|d| d.as_str())
+            .filter_map(|d| match status.get(&(tree, spec, d)) {
+                Some(s) if *s != "done" => {
+                    Some(format!("{d} is {}", task_rules::effective_status(s)))
+                }
+                _ => None,
+            })
+            .collect();
+        if unmet.is_empty() {
+            continue;
+        }
+        let path = format!("{tree}/{spec}/{id}");
+        found.push((
+            path.clone(),
+            json!({
+                "level": "warn",
+                "kind": "done_with_unmet_dependencies",
+                "claim_type": "task",
+                "message": format!("task {path} is done but depends on: {}", unmet.join(", ")),
+            }),
+        ));
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    issues.extend(found.into_iter().map(|(_, issue)| issue));
+    Ok(())
+}
+
+/// Flag trees and specs that live claims refer to but that have no
+/// claim of their own. One warning per missing parent, with a count of
+/// the claims under it.
+fn orphans(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> {
+    let names = |type_name: &str, key: &str, with_tree: bool| -> Result<BTreeSet<String>> {
+        let mut out = BTreeSet::new();
+        for (_, doc) in store.live_docs(&wf::type_iri(type_name))? {
+            let props = bare_props(&doc);
+            let name = props.get(key).and_then(|v| v.as_str()).unwrap_or("");
+            let tree = props.get("tree").and_then(|v| v.as_str()).unwrap_or("");
+            if name.is_empty() {
+                continue;
+            }
+            out.insert(if with_tree {
+                format!("{tree}/{name}")
+            } else {
+                name.to_string()
+            });
+        }
+        Ok(out)
+    };
+    // A closed tree still exists; only a tree with no claim is missing.
+    let trees = names("tree", "name", false)?;
+    let specs = names("spec", "id", true)?;
+
+    let mut missing_trees: BTreeMap<String, usize> = BTreeMap::new();
+    let mut missing_specs: BTreeMap<String, usize> = BTreeMap::new();
+    for type_name in ["spec", "task", "discovery", "outcome", "campaign"] {
+        for (_, doc) in store.live_docs(&wf::type_iri(type_name))? {
+            let props = bare_props(&doc);
+            let tree = props.get("tree").and_then(|v| v.as_str()).unwrap_or("");
+            if tree.is_empty() {
+                continue;
+            }
+            if !trees.contains(tree) {
+                *missing_trees.entry(tree.to_string()).or_default() += 1;
+                continue;
+            }
+            // A backlog campaign entry may name a spec not yet written.
+            let needs_spec = match type_name {
+                "spec" => false,
+                "campaign" => props.get("kind").and_then(|v| v.as_str()) != Some("backlog"),
+                _ => true,
+            };
+            let spec = props.get("spec").and_then(|v| v.as_str()).unwrap_or("");
+            let path = format!("{tree}/{spec}");
+            if needs_spec && !spec.is_empty() && !specs.contains(&path) {
+                *missing_specs.entry(path).or_default() += 1;
+            }
+        }
+    }
+    for (tree, count) in missing_trees {
+        issues.push(json!({
+            "level": "warn",
+            "kind": "orphan_tree",
+            "claim_count": count,
+            "message": format!(
+                "tree {tree} has no Tree claim but {count} live claim(s) are filed under it; \
+                 create it with `synthesist tree add {tree} --description <text>`"
+            ),
+        }));
+    }
+    for (path, count) in missing_specs {
+        issues.push(json!({
+            "level": "warn",
+            "kind": "orphan_spec",
+            "claim_count": count,
+            "message": format!(
+                "spec {path} has no Spec claim but {count} live claim(s) are filed under it; \
+                 create it with `synthesist spec add {path} --goal <text>`"
+            ),
+        }));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::claim_type::ClaimType;
+    use tempfile::tempdir;
+
+    fn store() -> (tempfile::TempDir, SynthStore) {
+        let dir = tempdir().unwrap();
+        let store = SynthStore::init_at(&dir.path().join("claims"))
+            .unwrap()
+            .with_asserter("user:local:test:s1");
+        (dir, store)
+    }
+
+    fn task(id: &str, status: &str, deps: &[&str]) -> Value {
+        json!({"tree": "k", "spec": "s", "id": id, "summary": "x",
+               "status": status, "depends_on": deps})
+    }
+
+    /// Append a chain of Task claims for `id`, one per status.
+    fn chain(store: &mut SynthStore, id: &str, statuses: &[&str], deps: &[&str]) {
+        let mut prior = None;
+        for status in statuses {
+            prior = Some(
+                store
+                    .append(ClaimType::Task, task(id, status, deps), prior)
+                    .unwrap(),
+            );
+        }
+    }
+
+    fn parents(store: &mut SynthStore) {
+        store
+            .append(
+                ClaimType::Tree,
+                json!({"name": "k", "description": "d"}),
+                None,
+            )
+            .unwrap();
+        store
+            .append(
+                ClaimType::Spec,
+                json!({"tree": "k", "id": "s", "goal": "g", "status": "active", "topics": ["s"]}),
+                None,
+            )
+            .unwrap();
+    }
+
+    fn kinds(issues: &[Value]) -> Vec<&str> {
+        issues.iter().map(|i| i["kind"].as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn clean_history_has_no_warnings() {
+        let (_dir, mut store) = store();
+        parents(&mut store);
+        chain(&mut store, "t1", &["pending", "in_progress", "done"], &[]);
+        chain(
+            &mut store,
+            "t2",
+            &[
+                "pending",
+                "in_progress",
+                "blocked",
+                "pending",
+                "in_progress",
+                "in_progress",
+                "done",
+            ],
+            &["t1"],
+        );
+        let mut issues = Vec::new();
+        check_history(&store, &mut issues).unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+    }
+
+    #[test]
+    fn flags_each_illegal_step_once() {
+        let (_dir, mut store) = store();
+        parents(&mut store);
+        chain(&mut store, "t1", &["pending", "done"], &[]);
+        chain(
+            &mut store,
+            "t2",
+            &["pending", "in_progress", "done", "cancelled"],
+            &[],
+        );
+        chain(
+            &mut store,
+            "t3",
+            &["pending", "in_progress", "done", "done"],
+            &[],
+        );
+        let mut issues = Vec::new();
+        check_history(&store, &mut issues).unwrap();
+        assert_eq!(kinds(&issues), ["illegal_transition"; 3], "{issues:?}");
+        assert!(issues.iter().all(|i| i["level"] == "warn"));
+        let messages: Vec<&str> = issues
+            .iter()
+            .map(|i| i["message"].as_str().unwrap())
+            .collect();
+        assert!(messages[0].contains("task k/s/t1 went from pending to done"));
+        assert!(messages[1].contains("task k/s/t2 went from done to cancelled"));
+        assert!(messages[2].contains("task k/s/t3 was rewritten while done"));
+    }
+
+    #[test]
+    fn flags_done_task_with_unmet_dependency() {
+        let (_dir, mut store) = store();
+        parents(&mut store);
+        chain(&mut store, "t1", &["pending"], &[]);
+        chain(
+            &mut store,
+            "t2",
+            &["pending", "in_progress", "done"],
+            &["t1"],
+        );
+        chain(&mut store, "t3", &["pending", "in_progress"], &["t1"]);
+        let mut issues = Vec::new();
+        check_history(&store, &mut issues).unwrap();
+        assert_eq!(
+            kinds(&issues),
+            ["done_with_unmet_dependencies"],
+            "{issues:?}"
+        );
+        assert_eq!(
+            issues[0]["message"],
+            "task k/s/t2 is done but depends on: t1 is pending"
+        );
+    }
+
+    #[test]
+    fn flags_missing_trees_and_specs_once_each() {
+        let (_dir, mut store) = store();
+        parents(&mut store);
+        chain(&mut store, "t1", &["pending"], &[]);
+        // Two tasks and a discovery under a spec that was never created.
+        for id in ["t1", "t2"] {
+            store
+                .append(
+                    ClaimType::Task,
+                    json!({"tree": "k", "spec": "ghost", "id": id, "summary": "x",
+                           "status": "pending"}),
+                    None,
+                )
+                .unwrap();
+        }
+        store
+            .append(
+                ClaimType::Discovery,
+                json!({"tree": "k", "spec": "ghost", "id": "d-1", "date": "2026-01-01",
+                       "finding": "f"}),
+                None,
+            )
+            .unwrap();
+        // A spec and a task under a tree that was never created.
+        store
+            .append(
+                ClaimType::Spec,
+                json!({"tree": "nowhere", "id": "s", "goal": "g", "status": "active", "topics": ["s"]}),
+                None,
+            )
+            .unwrap();
+        store
+            .append(
+                ClaimType::Task,
+                json!({"tree": "nowhere", "spec": "s", "id": "t1", "summary": "x",
+                       "status": "pending"}),
+                None,
+            )
+            .unwrap();
+        // A backlog campaign entry for a future spec is not an orphan.
+        store
+            .append(
+                ClaimType::Campaign,
+                json!({"tree": "k", "spec": "later", "kind": "backlog", "title": "t"}),
+                None,
+            )
+            .unwrap();
+
+        let mut issues = Vec::new();
+        check_history(&store, &mut issues).unwrap();
+        assert_eq!(kinds(&issues), ["orphan_tree", "orphan_spec"], "{issues:?}");
+        assert_eq!(issues[0]["claim_count"], 2);
+        assert!(
+            issues[0]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("tree nowhere has no Tree claim")
+        );
+        assert_eq!(issues[1]["claim_count"], 3);
+        assert!(
+            issues[1]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("spec k/ghost has no Spec claim")
+        );
+    }
+}

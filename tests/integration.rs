@@ -1865,3 +1865,203 @@ fn test_plan_at_risk_clears_when_the_new_plan_is_pinned() {
     ok_json(&tmp, &["task", "done", "k/s", "t1"]);
     assert!(risk_hits(&tmp).is_empty());
 }
+
+// -----------------------------------------------------------------------------
+// Estates written before the rules keep working (enforcement t10)
+// -----------------------------------------------------------------------------
+
+/// A private copy of `tests/data/estate-3.0.0-lax`: an estate written
+/// by synthesist 3.0.0 holding every kind of history the current rules
+/// refuse (see `generate.sh` there for its contents).
+fn legacy_estate() -> TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/estate-3.0.0-lax/claims");
+    std::fs::create_dir_all(tmp.path().join("claims")).unwrap();
+    copy_dir(&fixture, &tmp.path().join("claims"));
+    tmp
+}
+
+fn read_json(dir: &TempDir, args: &[&str]) -> serde_json::Value {
+    let out = synth(dir).args(args).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?} failed on the legacy estate: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// No read fails on history the rules would refuse today.
+#[test]
+fn test_legacy_estate_reads_still_work() {
+    let tmp = legacy_estate();
+    let status = read_json(&tmp, &["status"]);
+    assert_eq!(status["claim_counts"]["task"], 16, "{status}");
+
+    let tasks = read_json(&tmp, &["task", "list", "k/s"]);
+    let by_id = |id: &str| -> String {
+        tasks["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == id)
+            .unwrap_or_else(|| panic!("{id} missing"))["status"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(by_id("t1"), "done");
+    assert_eq!(by_id("t2"), "cancelled");
+    assert_eq!(by_id("t3"), "done");
+    assert_eq!(by_id("t4"), "pending");
+    assert_eq!(by_id("t6"), "in_progress");
+
+    // Orphans stay readable too.
+    let orphan = read_json(&tmp, &["task", "show", "ghost/none", "t1"]);
+    assert_eq!(orphan["status"], "pending");
+    let found = read_json(&tmp, &["discovery", "list", "k/nospec"]);
+    assert_eq!(found["discoveries"].as_array().unwrap().len(), 1);
+
+    for args in [
+        &["task", "ready", "k/s"][..],
+        &["task", "list", "k/s", "--active", "--human"][..],
+        &["spec", "show", "k/s"][..],
+        &["tree", "list"][..],
+        &["session", "list"][..],
+        &["conflicts"][..],
+        &["export"][..],
+        &["overlay", "run", "plan-at-risk"][..],
+    ] {
+        let out = synth(&tmp).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// `check` passes on the legacy estate and reports each leftover as a
+/// warning, never an error.
+#[test]
+fn test_check_warns_about_legacy_history() {
+    let tmp = legacy_estate();
+    let check = read_json(&tmp, &["check"]);
+    assert_eq!(check["passed"], true, "{check}");
+    assert_eq!(check["errors"], 0, "{check}");
+
+    let issues = check["issues"].as_array().unwrap();
+    assert!(issues.iter().all(|i| i["level"] == "warn"), "{check}");
+    let messages = |kind: &str| -> Vec<String> {
+        issues
+            .iter()
+            .filter(|i| i["kind"] == kind)
+            .map(|i| i["message"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let steps = messages("illegal_transition");
+    assert_eq!(steps.len(), 2, "{check}");
+    assert!(
+        steps[0].contains("task k/s/t1 went from pending to done"),
+        "{steps:?}"
+    );
+    assert!(
+        steps[1].contains("task k/s/t2 went from done to cancelled"),
+        "{steps:?}"
+    );
+
+    assert_eq!(
+        messages("done_with_unmet_dependencies"),
+        ["task k/s/t3 is done but depends on: t4 is pending"]
+    );
+
+    let trees = messages("orphan_tree");
+    assert_eq!(trees.len(), 1, "{check}");
+    assert!(
+        trees[0].starts_with("tree ghost has no Tree claim but 2 live claim(s)"),
+        "{trees:?}"
+    );
+    let specs = messages("orphan_spec");
+    assert_eq!(specs.len(), 1, "{check}");
+    assert!(
+        specs[0].starts_with("spec k/nospec has no Spec claim but 1 live claim(s)"),
+        "{specs:?}"
+    );
+    assert_eq!(check["warnings"], 5, "{check}");
+}
+
+/// New writes on the legacy estate are judged against each task's
+/// current status only: what is legal from here works, what is not is
+/// refused, and the questionable past is left alone.
+#[test]
+fn test_new_writes_on_legacy_estate_follow_current_status() {
+    let tmp = legacy_estate();
+    // t4 is pending with no dependencies: the normal path works.
+    ok_json(&tmp, &["--force", "task", "claim", "k/s", "t4"]);
+    ok_json(&tmp, &["--force", "task", "done", "k/s", "t4"]);
+    // t6 is in progress and owned by s1: s1 completes it.
+    ok_json(&tmp, &["--force", "task", "done", "k/s", "t6"]);
+
+    // t1 is done, however it got there: final.
+    let err = err_text(&tmp, &["--force", "task", "cancel", "k/s", "t1"]);
+    assert!(
+        err.contains("task k/s/t1 is done; `task cancel` is accepted only from"),
+        "{err}"
+    );
+    // t2 is cancelled: final.
+    let err = err_text(&tmp, &["--force", "task", "claim", "k/s", "t2"]);
+    assert!(err.contains("task k/s/t2 is cancelled"), "{err}");
+    // No new claims under the parents that never existed.
+    let err = err_text(&tmp, &["--force", "task", "add", "ghost/none", "more"]);
+    assert!(err.contains("tree ghost does not exist"), "{err}");
+    let err = err_text(
+        &tmp,
+        &["--force", "discovery", "add", "k/nospec", "--finding", "f"],
+    );
+    assert!(err.contains("spec k/nospec does not exist"), "{err}");
+
+    // Creating the missing parents adopts the orphans and clears the
+    // warnings about them.
+    ok_json(
+        &tmp,
+        &["--force", "tree", "add", "ghost", "--description", "d"],
+    );
+    ok_json(
+        &tmp,
+        &["--force", "spec", "add", "ghost/none", "--goal", "g"],
+    );
+    ok_json(&tmp, &["--force", "spec", "add", "k/nospec", "--goal", "g"]);
+    ok_json(&tmp, &["--force", "task", "claim", "ghost/none", "t1"]);
+    let check = read_json(&tmp, &["check"]);
+    let kinds: Vec<&str> = check["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["kind"].as_str().unwrap())
+        .collect();
+    // t3's dependency t4 is done now, so only the two old steps remain.
+    assert_eq!(
+        kinds,
+        ["illegal_transition", "illegal_transition"],
+        "{check}"
+    );
+}
+
+/// A freshly built estate that followed the rules has nothing to warn
+/// about.
+#[test]
+fn test_check_is_clean_on_a_rule_following_estate() {
+    let tmp = estate_with_agreed_plan();
+    ok_json(&tmp, &["task", "claim", "k/s", "t1"]);
+    ok_json(&tmp, &["task", "block", "k/s", "t1"]);
+    ok_json(&tmp, &["task", "reset", "k/s", "t1"]);
+    ok_json(&tmp, &["task", "claim", "k/s", "t1"]);
+    ok_json(&tmp, &["task", "done", "k/s", "t1"]);
+    ok_json(&tmp, &["task", "claim", "k/s", "t2"]);
+    ok_json(&tmp, &["task", "done", "k/s", "t2"]);
+    let check = read_json(&tmp, &["check"]);
+    assert_eq!(check["warnings"], 0, "{check}");
+    assert_eq!(check["errors"], 0, "{check}");
+}
