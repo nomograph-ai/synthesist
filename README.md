@@ -139,18 +139,29 @@ redb "gamma" index rebuilt from the logs.
 claims/
   <asserter>/log.jsonl  # git-tracked, append-only per-asserter JSON-LD log
   _schema.json          # git-tracked, store schema version
-  _view.gamma           # gitignored, disposable redb gamma index
-  _view.gamma.tmp-*     # gitignored, an index rebuild in progress
+  _view2.gamma          # gitignored, disposable redb gamma index
+  _view2.gamma.lock     # gitignored, serialises index rebuilds
+  _view2.gamma.tmp-*    # gitignored, an index rebuild in progress
 ```
 
 The per-asserter logs are the source of truth. Each line is a
 self-contained JSON-LD document (inline `@context`, lowerCamelCase
-fields). `_view.gamma` is a redb-backed POS/PSO triple index plus a
+fields). `_view2.gamma` is a redb-backed POS/PSO triple index plus a
 canonical-doc table; it is a local cache keyed on the logs' heads and
 rebuilt on demand. Delete it freely -- it costs only a one-time
 rebuild (measured ~60 ms on a 1.5K-claim corpus). A rebuild writes a
-fresh `_view.gamma.tmp-*` file and renames it over `_view.gamma`, so
-the index never grows across rebuilds; ignore that pattern in git too.
+fresh `_view2.gamma.tmp-*` file and renames it over `_view2.gamma`, so
+the index never grows across rebuilds; ignore those patterns in git
+too.
+
+Several agents can run synthesist at once in one checkout: commands
+open the index read-only and share it, one process rebuilds a stale
+index while the others wait for it and reuse it, and a command never
+answers from an index older than the logs it could see when it
+started. A wait that makes no progress for 30 s fails with an error
+naming what is held (`NOMOGRAPH_INDEX_WAIT_MS` changes the limit).
+Binaries up to 3.0.1 used `_view.gamma`; it is safe to delete once
+they no longer run in the checkout.
 
 Every update is a new claim that *supersedes* a previous one. Nothing
 is overwritten; the full history is preserved per field. Multi-user

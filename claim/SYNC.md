@@ -18,11 +18,14 @@ Related reading:
 claims/
   <asserter>/log.jsonl   per-writer append-only JSON-LD log (tracked)
   config.toml            schema version, project metadata (tracked)
-  _view.gamma            redb gamma index, disposable cache (gitignored)
+  _view2.gamma           redb gamma index, disposable cache (gitignored)
+  _view2.gamma.lock      index rebuild lock (gitignored)
+  _view2.gamma.tmp-*     index rebuild in progress (gitignored)
 ```
 
-The per-asserter logs and `config.toml` are git-tracked. `_view.gamma`
-is a local derived cache and is never committed.
+The per-asserter logs and `config.toml` are git-tracked. `_view2.gamma`
+is a local derived cache and is never committed. (The index name is
+synthesist's; binaries up to synthesist 3.0.1 used `_view.gamma`.)
 
 ## Why per-asserter logs sync cleanly
 
@@ -38,7 +41,7 @@ already asserted locally so other peers can pull them.
 
 ## Heads-driven index rebuild
 
-The gamma index (`claims/_view.gamma`) is a derived projection of the log
+The gamma index (`claims/_view2.gamma`) is a derived projection of the log
 union. It is rebuilt only when the logs change, detected by a per-log
 signal stored in the index: each log's indexed length and blake3 prefix
 hash plus its file metadata (length, mtime, ctime, inode). A log whose
@@ -54,9 +57,31 @@ metadata is unchanged is not read; any other log is hashed to tell
    When the signal matches, the rebuild is skipped and the cached index
    is reused.
 
-The index is disposable: deleting `_view.gamma` forces a clean rebuild
+The index is disposable: deleting `_view2.gamma` forces a clean rebuild
 from the logs on the next read. Final query state depends only on the
 set of logs present, never on pull order.
+
+## Many processes, one checkout
+
+Several agents commonly run commands at the same time in one checkout,
+each command its own process. The index is shared between them:
+
+- Every process opens the index read-only (shared locks), so reads run
+  in parallel and never wait for each other.
+- A process that finds the index stale takes the rebuild lock
+  (`_view2.gamma.lock`), re-checks, and either reuses a rebuild that
+  finished while it waited or rebuilds into a temp file and renames it
+  over the index. Processes still reading the old index keep reading
+  their old (consistent) copy; the next command sees the new one.
+- A command never answers from an index older than the logs it could
+  see when it started, so after `task done` returns, the next command
+  in any process sees it.
+- Waiting is bounded: after 30 s without progress (env
+  `NOMOGRAPH_INDEX_WAIT_MS`) a command fails with an error naming the
+  lock and its holder instead of hanging.
+
+Writers never wait for readers: an append takes only its own log's
+lock.
 
 ## Two-person git workflow
 

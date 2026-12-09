@@ -23,9 +23,16 @@ State lives in `claims/` at the repo root (created by `synthesist init`).
 - `claims/<asserter>/log.jsonl` (one append-only JSON-LD log per writer)
   and `claims/config.toml` are git-tracked. The union of the per-asserter
   logs is the source of truth.
-- `claims/_view.gamma` is a gitignored local cache: a redb-backed typed
+- `claims/_view2.gamma` is a gitignored local cache: a redb-backed typed
   query index built from the log union. Deleting it is safe; it rebuilds
-  from the logs whenever a heads signal shows they changed.
+  from the logs whenever a heads signal shows they changed. It is shared
+  by concurrent synthesist processes: commands open it read-only, one
+  process rebuilds a stale index (serialised by the gitignored
+  `_view2.gamma.lock`, published by renaming a `_view2.gamma.tmp-*`
+  file over it) while the others wait and reuse it. Waits fail after
+  30 s without progress (`NOMOGRAPH_INDEX_WAIT_MS`);
+  `NOMOGRAPH_INDEX_TRACE=1` logs rebuilds to stderr. `_view.gamma` is
+  the pre-shared-index file used by binaries up to 3.0.1.
 
 Never read or write these files directly. All access goes through
 `synthesist` subcommands, which call into the
@@ -83,7 +90,7 @@ Key rules:
 ## Conventions
 
 - **Output**: all commands emit JSON; pipe through `jq` for human reading
-- **Queries**: never read `claims/_view.gamma` directly; reads go through
+- **Queries**: never read `claims/_view2.gamma` directly; reads go through
   the read subcommands, which query the redb gamma index (rebuilt from the
   logs on demand)
 - **File size**: keep source files focused, one concern per file

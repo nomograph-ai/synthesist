@@ -1,5 +1,57 @@
 # Changelog
 
+## [Unreleased]
+
+Substrate fixes for several agents running synthesist at once in one
+checkout. No CLI change and no change to the claim-log format.
+
+### Fixed
+- **Concurrent commands no longer fail with "Database already open".**
+  Every command used to open the gamma index exclusively, so with 7
+  agents working at once 108 of 126 commands failed, and every command
+  failed while one long-lived process held the index. Readers now open
+  the index read-only and share it; a stale index is rebuilt by one
+  process (serialised by `claims/_view2.gamma.lock`) while the others
+  wait for it and reuse it; a rebuild publishes by rename, so it never
+  waits for readers and readers never wait for it. A command never
+  answers from an index older than the logs it could see when it
+  started. Waits are bounded: after 30 s without progress (env
+  `NOMOGRAPH_INDEX_WAIT_MS`) a command fails with an error naming the
+  lock and its holder.
+- **Concurrent appends to one log no longer lose lines.** An append
+  rewrote the whole log through a shared temp file with no lock; it is
+  now one `O_APPEND` write under a per-log `flock`, and a line torn by
+  a killed writer is never glued onto. Appends no longer cost time
+  proportional to the log size.
+- **Edits that keep a log's line count are noticed.** The staleness
+  signal was per-log line counts, so a checkout, rebase or hand repair
+  that kept the count served a stale index. The index now stores a
+  per-log record (length, blake3 prefix hash, file metadata) and
+  re-reads a log only when its metadata moved; warm checks read no log
+  bytes.
+- **The index no longer grows.** A rebuild cleared and refilled the
+  index in place, so the file only grew (large estate: 285 MB to
+  911 MB over 10 write+read cycles). A rebuild now writes a fresh file
+  and renames it over the index.
+
+### Changed
+- The index file is now `claims/_view2.gamma` (plus `.lock` and
+  `.tmp-*` rebuild files, all gitignored). Binaries up to 3.0.1 keep
+  using `claims/_view.gamma` with exclusive opens and in-place
+  rebuilds; the new protocol uses its own file so old and new binaries
+  in one checkout never touch the same index. Delete `_view.gamma`
+  once no older binary runs in the checkout.
+- `NOMOGRAPH_INDEX_TRACE=1` prints one stderr line per index rebuild,
+  reuse and record refresh.
+
+### Library (`nomograph-claim`)
+- `Gamma::open` returns a shared read-only handle; on-disk `sync` goes
+  through the same shared protocol. `Gamma::log_changes` /
+  `heads::changes` expose the per-log change set (added, removed,
+  rewritten, appended-from-offset) for incremental indexing.
+- `gamma::INDEX_FORMAT` (`gamma-shared-1`) is recorded in every index;
+  an index without it is rebuilt, never served.
+
 ## [3.0.1] - 2026-12-09
 
 Security and dependency maintenance. No CLI changes and no change to
