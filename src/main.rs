@@ -22,6 +22,7 @@ mod migrations;
 mod output;
 mod overlay;
 mod parents;
+mod phase_rules;
 mod schema;
 mod skill;
 mod store;
@@ -417,6 +418,13 @@ fn command_path(cmd: &cli::Command) -> (&str, &str) {
             match cmd {
                 cli::CampaignCmd::Add { .. } => "add",
                 cli::CampaignCmd::List { .. } => "list",
+            },
+        ),
+        cli::Command::Outcome { cmd } => (
+            "outcome",
+            match cmd {
+                cli::OutcomeCmd::Add { .. } => "add",
+                cli::OutcomeCmd::List { .. } => "list",
             },
         ),
         cli::Command::Session { .. } => ("session", ""),

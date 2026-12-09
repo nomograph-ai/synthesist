@@ -519,7 +519,15 @@ fn test_task_properties_survive_later_writes() {
     assert_eq!(t["owner"], "s1");
     let t = ok_json(
         &tmp,
-        &["task", "update", "k/s", "t1", "--summary", "reworded"],
+        &[
+            "--force",
+            "task",
+            "update",
+            "k/s",
+            "t1",
+            "--summary",
+            "reworded",
+        ],
     );
     assert_eq!(t["owner"], "s1", "update dropped owner");
     assert_eq!(t["status"], "in_progress");
@@ -1338,4 +1346,272 @@ fn test_done_runs_in_callers_directory_not_estate() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+// -----------------------------------------------------------------------------
+// Phase transitions and per-phase writes (enforcement t7)
+// -----------------------------------------------------------------------------
+
+const PHASES: [&str; 7] = [
+    "orient", "plan", "agree", "execute", "reflect", "replan", "report",
+];
+
+/// The phases `from` may move to without `--force`.
+fn valid_targets(from: &str) -> &'static [&'static str] {
+    match from {
+        "orient" => &["plan"],
+        "plan" => &["agree"],
+        "agree" => &["execute"],
+        "execute" => &["reflect", "report"],
+        "reflect" => &["execute", "replan", "report"],
+        "replan" => &["agree"],
+        "report" => &[],
+        other => panic!("unknown phase {other}"),
+    }
+}
+
+/// A fresh estate whose session `s1` has never set a phase.
+fn estate_with_fresh_session() -> TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    synth(&tmp).args(["init"]).assert().success();
+    synth(&tmp)
+        .args(["session", "start", "s1"])
+        .assert()
+        .success();
+    tmp
+}
+
+fn phase_of(dir: &TempDir) -> String {
+    ok_json(dir, &["phase", "show"])["phase"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// Walk `s1` along `path` without `--force`. At every stop, first check
+/// that each target outside the graph is refused and changes nothing.
+fn walk_checking_every_refusal(dir: &TempDir, path: &[&str]) {
+    for pair in path.windows(2) {
+        let (here, next) = (pair[0], pair[1]);
+        assert_eq!(phase_of(dir), here);
+        for target in PHASES {
+            if valid_targets(here).contains(&target) {
+                continue;
+            }
+            let err = err_text(dir, &["phase", "set", target]);
+            assert!(
+                err.contains(&format!(
+                    "invalid phase transition: {here} -> {target} (valid: "
+                )),
+                "{here} -> {target}: {err}"
+            );
+            assert_eq!(phase_of(dir), here, "refused transition changed the phase");
+        }
+        ok_json(dir, &["phase", "set", next]);
+    }
+}
+
+/// A session with no Phase claim is in ORIENT: its first transition
+/// must be orient -> plan, and it cannot reach EXECUTE directly.
+#[test]
+fn test_fresh_session_must_start_with_plan() {
+    let tmp = estate_with_fresh_session();
+    assert_eq!(phase_of(&tmp), "orient");
+    for target in ["orient", "agree", "execute", "reflect", "replan", "report"] {
+        let err = err_text(&tmp, &["phase", "set", target]);
+        assert!(
+            err.contains(&format!(
+                "invalid phase transition: orient -> {target} (valid: plan)"
+            )),
+            "{target}: {err}"
+        );
+    }
+    assert_eq!(phase_of(&tmp), "orient");
+    ok_json(&tmp, &["phase", "set", "plan"]);
+    assert_eq!(phase_of(&tmp), "plan");
+}
+
+/// Every edge of the transition graph, walked from a fresh session,
+/// with every non-edge checked at every stop. The three paths together
+/// cover all nine edges.
+#[test]
+fn test_every_transition_edge_from_a_fresh_session() {
+    let paths: [&[&str]; 3] = [
+        &[
+            "orient", "plan", "agree", "execute", "reflect", "execute", "report",
+        ],
+        &[
+            "orient", "plan", "agree", "execute", "reflect", "replan", "agree", "execute",
+        ],
+        &["orient", "plan", "agree", "execute", "reflect", "report"],
+    ];
+    for path in paths {
+        let tmp = estate_with_fresh_session();
+        walk_checking_every_refusal(&tmp, path);
+        assert_eq!(phase_of(&tmp), *path.last().unwrap());
+    }
+    // REPORT is the end: nothing follows it.
+    let tmp = estate_with_fresh_session();
+    walk_checking_every_refusal(&tmp, paths[0]);
+    for target in PHASES {
+        err_text(&tmp, &["phase", "set", target]);
+    }
+}
+
+/// `--force` lifts the transition graph except for the way into
+/// EXECUTE, which is open only from AGREE and REFLECT.
+#[test]
+fn test_force_cannot_enter_execute_without_agree() {
+    for from in ["orient", "plan", "replan", "report"] {
+        let tmp = estate_with_fresh_session();
+        if from != "orient" {
+            ok_json(&tmp, &["--force", "phase", "set", from]);
+        }
+        let err = err_text(&tmp, &["--force", "phase", "set", "execute"]);
+        assert!(
+            err.contains(&format!("invalid phase transition: {from} -> execute")),
+            "{from}: {err}"
+        );
+        assert!(err.contains("--force does not skip AGREE"), "{from}: {err}");
+        assert_eq!(phase_of(&tmp), from);
+    }
+    // The forced route still passes AGREE, and --force lifts other edges.
+    let tmp = estate_with_fresh_session();
+    ok_json(&tmp, &["--force", "phase", "set", "agree"]);
+    ok_json(&tmp, &["--force", "phase", "set", "execute"]);
+    ok_json(&tmp, &["--force", "phase", "set", "report"]);
+    ok_json(&tmp, &["--force", "phase", "set", "plan"]);
+    assert_eq!(phase_of(&tmp), "plan");
+}
+
+/// Put `s1` in `phase`, going through AGREE where EXECUTE is involved.
+fn enter(dir: &TempDir, phase: &str) {
+    if phase == "execute" {
+        ok_json(dir, &["--force", "phase", "set", "agree"]);
+    }
+    ok_json(dir, &["--force", "phase", "set", phase]);
+    assert_eq!(phase_of(dir), phase);
+}
+
+/// A fresh estate with tree `k`, spec `k/s`, pending `t1` and
+/// in-progress `t2`, and session `s1` in `phase`.
+fn estate_in_phase(phase: &str) -> TempDir {
+    let tmp = estate_with_fresh_session();
+    ok_json(&tmp, &["--force", "tree", "add", "k", "--description", "d"]);
+    ok_json(&tmp, &["--force", "spec", "add", "k/s", "--goal", "g"]);
+    ok_json(&tmp, &["--force", "task", "add", "k/s", "pending one"]);
+    ok_json(&tmp, &["--force", "task", "add", "k/s", "started one"]);
+    ok_json(&tmp, &["--force", "task", "claim", "k/s", "t2"]);
+    if phase != "orient" {
+        enter(&tmp, phase);
+    }
+    tmp
+}
+
+/// Whether `phase` accepts the write, per the agreed table.
+fn phase_accepts(phase: &str, write: &str) -> bool {
+    match (phase, write) {
+        (_, "outcome add") => true,
+        ("orient" | "agree", _) => false,
+        ("plan", w) => !["task claim", "task done", "task block"].contains(&w),
+        ("execute", w) => ![
+            "spec add",
+            "task add",
+            "task cancel",
+            "task update",
+            "task acceptance",
+        ]
+        .contains(&w),
+        ("reflect", w) => {
+            !["task claim", "task done", "task update", "task acceptance"].contains(&w)
+        }
+        ("replan", w) => !["task claim", "task done"].contains(&w),
+        ("report", w) => ["discovery add", "spec update"].contains(&w),
+        _ => unreachable!(),
+    }
+}
+
+/// Every writing command in every phase, without `--force`: accepted
+/// exactly where the table says, and refused with a message naming the
+/// phase, the command and the phases that accept it.
+#[test]
+fn test_every_write_in_every_phase() {
+    let writes: [(&str, &[&str]); 16] = [
+        ("tree add", &["tree", "add", "k2", "--description", "d"]),
+        ("tree close", &["tree", "close", "k"]),
+        ("spec add", &["spec", "add", "k/s2", "--goal", "g"]),
+        ("spec update", &["spec", "update", "k/s", "--goal", "g2"]),
+        ("task add", &["task", "add", "k/s", "new"]),
+        (
+            "task update",
+            &["task", "update", "k/s", "t1", "--summary", "x"],
+        ),
+        ("task claim", &["task", "claim", "k/s", "t1"]),
+        ("task done", &["task", "done", "k/s", "t2"]),
+        ("task reset", &["task", "reset", "k/s", "t2"]),
+        ("task block", &["task", "block", "k/s", "t1"]),
+        ("task wait", &["task", "wait", "k/s", "t1", "--reason", "r"]),
+        ("task cancel", &["task", "cancel", "k/s", "t1"]),
+        (
+            "task acceptance",
+            &[
+                "task",
+                "acceptance",
+                "k/s",
+                "t1",
+                "--criterion",
+                "c",
+                "--verify",
+                "true",
+            ],
+        ),
+        (
+            "discovery add",
+            &["discovery", "add", "k/s", "--finding", "f"],
+        ),
+        (
+            "campaign add",
+            &["campaign", "add", "k", "s", "--summary", "x"],
+        ),
+        (
+            "outcome add",
+            &["outcome", "add", "k/s", "--status", "deferred"],
+        ),
+    ];
+    for phase in PHASES {
+        for (name, args) in writes {
+            // A fresh estate per cell, so an accepted write cannot
+            // change what the next cell sees.
+            let tmp = estate_in_phase(phase);
+            let out = synth(&tmp)
+                .args(["--session", "s1"])
+                .args(args)
+                .output()
+                .unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            if phase_accepts(phase, name) {
+                assert!(out.status.success(), "{name} in {phase} refused: {err}");
+            } else {
+                assert!(!out.status.success(), "{name} in {phase} was accepted");
+                assert!(
+                    err.contains(&format!(
+                        "phase violation ({phase}): `{name}` is not accepted in {}; \
+                         it is accepted in: ",
+                        phase.to_uppercase()
+                    )),
+                    "{name} in {phase}: {err}"
+                );
+            }
+        }
+    }
+}
+
+/// The skill's worked example ends with `discovery add` in REPORT.
+#[test]
+fn test_report_accepts_closing_discovery_and_spec_update() {
+    let tmp = estate_in_phase("report");
+    ok_json(&tmp, &["discovery", "add", "k/s", "--finding", "shipped"]);
+    ok_json(&tmp, &["outcome", "add", "k/s", "--status", "completed"]);
+    ok_json(&tmp, &["spec", "update", "k/s", "--status", "done"]);
+    assert_eq!(ok_json(&tmp, &["spec", "show", "k/s"])["status"], "done");
 }

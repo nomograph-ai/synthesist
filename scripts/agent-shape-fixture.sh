@@ -74,7 +74,9 @@ synthesist session start lever-audit \
   --tree keaton --spec lever-compliance \
   --summary "Audit synthesist, rune, kit, muxr against lever primitives" > /dev/null
 export SYNTHESIST_SESSION=lever-audit
-synthesist --force phase set execute > /dev/null
+# EXECUTE is entered only from AGREE, even with --force.
+synthesist --force phase set agree > /dev/null
+synthesist phase set execute > /dev/null
 synthesist task claim keaton/lever-compliance t1 > /dev/null
 synthesist discovery add keaton/lever-compliance \
   --finding "rune already compliant; kit has 13 allow(dead_code); synthesist needs crate-level deny" \
@@ -100,7 +102,9 @@ export SYNTHESIST_SESSION=treatment-design
 synthesist --force phase set plan > /dev/null
 synthesist task add keaton/lever-compliance \
   "Design prescriptive error shape with next-action field" > /dev/null
-synthesist --force phase set execute > /dev/null
+# EXECUTE is entered only from AGREE, even with --force.
+synthesist --force phase set agree > /dev/null
+synthesist phase set execute > /dev/null
 synthesist task claim keaton/lever-compliance t3 > /dev/null
 
 unset SYNTHESIST_SESSION
