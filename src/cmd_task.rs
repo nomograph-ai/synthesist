@@ -3,7 +3,7 @@
 //! Reference port (Stage 1). `cmd_task_ready` is the load-bearing one
 //! and the gamma-index pattern subsequent task ports will mimic.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashMap;
 
 use crate::claim_type::ClaimType;
 use anyhow::{Context, Result, anyhow, bail};
@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::acceptance;
 use crate::cli::TaskCmd;
+use crate::dep_rules;
 use crate::store::{SynthStore, bare_props, json_out, parse_tree_spec};
 use crate::task_read::{find_task, live_tasks};
 use crate::task_rules::{self, Actor, TaskAction};
@@ -222,6 +223,13 @@ fn cmd_task_add(
              use `synthesist task show {tree}/{spec} {task_id}` to inspect it"
         );
     }
+    let depends_on: Vec<String> = depends_on
+        .iter()
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .collect();
+    let graph = dep_rules::graph_of(existing.iter().map(|(_, p)| p));
+    dep_rules::check(tree, spec, &task_id, &depends_on, &graph)?;
     let mut props = json!({
         "tree": tree,
         "spec": spec,
@@ -509,64 +517,18 @@ fn cmd_task_update(
     if let Some(deps) = depends_on {
         let new_deps: Vec<String> = deps.iter().filter(|s| !s.is_empty()).cloned().collect();
 
-        // Build (id -> deps, status) maps across the live spec for the
-        // self-dep / existence / cycle checks.
-        let mut deps_by_id: HashMap<String, Vec<String>> = HashMap::new();
-        let mut status_by_id: HashMap<String, String> = HashMap::new();
-        for (_, p) in &live {
-            let id = p
-                .get("id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            if id.is_empty() {
-                continue;
-            }
-            let ds: Vec<String> = p
-                .get("depends_on")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let st = p
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            deps_by_id.insert(id.clone(), ds);
-            status_by_id.insert(id, st);
-        }
-        // Apply the proposed deps for the cycle walk.
-        deps_by_id.insert(task_id.to_string(), new_deps.clone());
-
+        let graph = dep_rules::graph_of(live.iter().map(|(_, p)| p));
+        dep_rules::check(tree, spec, task_id, &new_deps, &graph)?;
         for dep in &new_deps {
-            if dep == task_id {
-                bail!(
-                    "task {tree}/{spec}/{task_id} cannot depend on itself; \
-                     drop {dep} from --depends_on"
-                );
-            }
-            if !status_by_id.contains_key(dep) {
-                bail!(
-                    "dependency {dep} does not exist in {tree}/{spec}; \
-                     run `synthesist task list {tree}/{spec}` to see live task IDs"
-                );
-            }
-            if status_by_id.get(dep).map(|s| s.as_str()) == Some("cancelled") {
+            let cancelled = live.iter().any(|(_, p)| {
+                p.get("id").and_then(|v| v.as_str()) == Some(dep.as_str())
+                    && p.get("status").and_then(|v| v.as_str()) == Some("cancelled")
+            });
+            if cancelled {
                 warnings.push(format!(
                     "dependency {dep} is currently cancelled; the rewire is allowed but the task remains gated"
                 ));
             }
-        }
-
-        if let Some(cycle_dep) = first_cycle_inducing_dep(task_id, &new_deps, &deps_by_id) {
-            bail!(
-                "adding dependency {cycle_dep} to {tree}/{spec}/{task_id} would create a cycle; \
-                 inspect transitively-dependent tasks with `synthesist task list {tree}/{spec}`"
-            );
         }
 
         let arr: Vec<Value> = new_deps.into_iter().map(Value::String).collect();
@@ -586,42 +548,6 @@ fn cmd_task_update(
         }
         json_out(&out)
     }
-}
-
-/// Returns the first dep in `new_deps` whose addition would create a
-/// cycle reaching back to `task_id`. Walks the proposed `deps_by_id`
-/// map (which already has the candidate edges installed for `task_id`)
-/// breadth-first.
-///
-/// Tractable because the live Task corpus for any one spec is small
-/// (storr-scale: tens of tasks per spec, team-scale: low hundreds).
-/// The walk is O(V + E) per candidate dep so worst case is
-/// O(d * (V + E)) where d is the number of new deps; still well under
-/// a millisecond for any realistic spec.
-fn first_cycle_inducing_dep(
-    task_id: &str,
-    new_deps: &[String],
-    deps_by_id: &HashMap<String, Vec<String>>,
-) -> Option<String> {
-    for dep in new_deps {
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut frontier: VecDeque<String> = VecDeque::new();
-        frontier.push_back(dep.clone());
-        while let Some(node) = frontier.pop_front() {
-            if node == task_id {
-                return Some(dep.clone());
-            }
-            if !seen.insert(node.clone()) {
-                continue;
-            }
-            if let Some(parents) = deps_by_id.get(&node) {
-                for p in parents {
-                    frontier.push_back(p.clone());
-                }
-            }
-        }
-    }
-    None
 }
 
 /// `synthesist task reset <tree>/<spec> <task_id>` -- reset a single

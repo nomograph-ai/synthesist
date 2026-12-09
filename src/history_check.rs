@@ -27,6 +27,7 @@ use crate::wire_format as wf;
 pub fn check_history(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> {
     illegal_transitions(store, issues)?;
     done_with_unmet_dependencies(store, issues)?;
+    dependency_cycles(store, issues)?;
     orphans(store, issues)?;
     Ok(())
 }
@@ -144,6 +145,36 @@ fn done_with_unmet_dependencies(store: &SynthStore, issues: &mut Vec<Value>) -> 
     }
     found.sort_by(|a, b| a.0.cmp(&b.0));
     issues.extend(found.into_iter().map(|(_, issue)| issue));
+    Ok(())
+}
+
+/// Flag dependency loops among a spec's live tasks. No task in a loop
+/// can ever be claimed.
+fn dependency_cycles(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> {
+    let tasks = crate::cmd_init::live_task_props(store)?;
+    let mut by_spec: BTreeMap<(String, String), Vec<&Value>> = BTreeMap::new();
+    for task in &tasks {
+        by_spec
+            .entry((str_of(task, "tree").into(), str_of(task, "spec").into()))
+            .or_default()
+            .push(task);
+    }
+    for ((tree, spec), members) in by_spec {
+        let graph = crate::dep_rules::graph_of(members);
+        for cycle in crate::dep_rules::cycles(&graph) {
+            issues.push(json!({
+                "level": "warn",
+                "kind": "dependency_cycle",
+                "claim_type": "task",
+                "message": format!(
+                    "tasks in {tree}/{spec} depend on each other in a cycle: {}; none of them \
+                     can be claimed until `synthesist task update {tree}/{spec} <id> \
+                     --depends-on <ids>` breaks it",
+                    cycle.join(" -> ")
+                ),
+            }));
+        }
+    }
     Ok(())
 }
 
@@ -351,6 +382,24 @@ mod tests {
         assert_eq!(
             issues[0]["message"],
             "task k/s/t2 is done but depends on: t1 is pending"
+        );
+    }
+
+    #[test]
+    fn flags_dependency_cycles() {
+        let (_dir, mut store) = store();
+        parents(&mut store);
+        chain(&mut store, "t1", &["pending"], &["t2"]);
+        chain(&mut store, "t2", &["pending"], &["t1"]);
+        chain(&mut store, "t3", &["pending"], &["t1"]);
+        let mut issues = Vec::new();
+        check_history(&store, &mut issues).unwrap();
+        assert_eq!(kinds(&issues), ["dependency_cycle"], "{issues:?}");
+        assert!(
+            issues[0]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("tasks in k/s depend on each other in a cycle: t1 -> t2 -> t1;")
         );
     }
 

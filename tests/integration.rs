@@ -2065,3 +2065,107 @@ fn test_check_is_clean_on_a_rule_following_estate() {
     assert_eq!(check["warnings"], 0, "{check}");
     assert_eq!(check["errors"], 0, "{check}");
 }
+
+// -----------------------------------------------------------------------------
+// Dependency lists are validated when written (enforcement t12)
+// -----------------------------------------------------------------------------
+
+/// `task add --depends-on` accepts only other existing tasks.
+#[test]
+fn test_task_add_refuses_bad_dependencies() {
+    let tmp = estate_in_plan();
+    ok_json(&tmp, &["task", "add", "k/s", "first"]);
+
+    let err = err_text(
+        &tmp,
+        &["task", "add", "k/s", "x", "--depends-on", "t1,t8,t9"],
+    );
+    assert!(
+        err.contains("task k/s/t2 cannot depend on t8, t9: they do not exist in k/s."),
+        "{err}"
+    );
+    assert!(err.contains("synthesist task list k/s"), "{err}");
+
+    let err = err_text(&tmp, &["task", "add", "k/s", "x", "--depends-on", "t2"]);
+    assert!(err.contains("task k/s/t2 cannot depend on itself"), "{err}");
+    let err = err_text(
+        &tmp,
+        &[
+            "task",
+            "add",
+            "k/s",
+            "x",
+            "--id",
+            "own",
+            "--depends-on",
+            "own",
+        ],
+    );
+    assert!(
+        err.contains("task k/s/own cannot depend on itself"),
+        "{err}"
+    );
+
+    // Nothing was written by the refused commands.
+    let tasks = ok_json(&tmp, &["task", "list", "k/s"]);
+    assert_eq!(tasks["tasks"].as_array().unwrap().len(), 1);
+
+    // A diamond is fine.
+    ok_json(&tmp, &["task", "add", "k/s", "left", "--depends-on", "t1"]);
+    ok_json(&tmp, &["task", "add", "k/s", "right", "--depends-on", "t1"]);
+    let join = ok_json(
+        &tmp,
+        &["task", "add", "k/s", "join", "--depends-on", "t2,t3"],
+    );
+    assert_eq!(join["depends_on"], serde_json::json!(["t2", "t3"]));
+}
+
+/// `task update --depends-on` applies the same rules and names the loop
+/// a new edge would close.
+#[test]
+fn test_task_update_refuses_bad_dependencies() {
+    let tmp = estate_in_plan();
+    ok_json(&tmp, &["task", "add", "k/s", "first"]);
+    ok_json(
+        &tmp,
+        &["task", "add", "k/s", "second", "--depends-on", "t1"],
+    );
+    ok_json(&tmp, &["task", "add", "k/s", "third", "--depends-on", "t2"]);
+
+    let err = err_text(&tmp, &["task", "update", "k/s", "t1", "--depends-on", "t3"]);
+    assert!(
+        err.contains(
+            "task k/s/t1 cannot depend on t3: that would close the cycle t1 -> t3 -> t2 -> t1."
+        ),
+        "{err}"
+    );
+    let err = err_text(&tmp, &["task", "update", "k/s", "t2", "--depends-on", "t2"]);
+    assert!(err.contains("task k/s/t2 cannot depend on itself"), "{err}");
+    let err = err_text(&tmp, &["task", "update", "k/s", "t2", "--depends-on", "t7"]);
+    assert!(
+        err.contains("task k/s/t2 cannot depend on t7: it does not exist in k/s."),
+        "{err}"
+    );
+    // --force overrides the phase gate, not the dependency rules.
+    let err = err_text(
+        &tmp,
+        &[
+            "--force",
+            "task",
+            "update",
+            "k/s",
+            "t1",
+            "--depends-on",
+            "t3",
+        ],
+    );
+    assert!(err.contains("would close the cycle"), "{err}");
+
+    assert_eq!(show(&tmp, "t1")["depends_on"], serde_json::json!([]));
+    // A legal rewire still works.
+    let t3 = ok_json(&tmp, &["task", "update", "k/s", "t3", "--depends-on", "t1"]);
+    assert_eq!(t3["depends_on"], serde_json::json!(["t1"]));
+
+    let check = ok_json(&tmp, &["check"]);
+    assert_eq!(check["warnings"], 0, "{check}");
+}
