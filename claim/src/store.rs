@@ -18,7 +18,7 @@
 //!   snapshot.amc         local compaction cache (optional)
 //! ```
 //!
-//! Depends only on automerge + `crate::{claim, error}` + chrono.
+//! Depends only on automerge + `crate::{claim, error}` + time.
 
 #![allow(deprecated)]
 
@@ -31,6 +31,7 @@ use automerge::{AutoCommit, ObjId, ObjType, ROOT, ReadDoc};
 
 use crate::claim::{AsserterId, Claim, ClaimId, ClaimType};
 use crate::error::{Error, Result};
+use crate::ts;
 
 /// Genesis bootstrap file name.
 const GENESIS_FILE: &str = "genesis.amc";
@@ -109,9 +110,9 @@ impl Store {
             serde_json::to_string(&claim.props)?.as_str(),
         )?;
         self.doc
-            .put(&entry, "valid_from", claim.valid_from.timestamp_millis())?;
+            .put(&entry, "valid_from", ts::unix_millis(claim.valid_from))?;
         if let Some(vu) = claim.valid_until {
-            self.doc.put(&entry, "valid_until", vu.timestamp_millis())?;
+            self.doc.put(&entry, "valid_until", ts::unix_millis(vu))?;
         }
         if let Some(sup) = &claim.supersedes {
             self.doc.put(&entry, "supersedes", sup.as_str())?;
@@ -122,7 +123,7 @@ impl Store {
         self.doc
             .put(&entry, "asserted_by", claim.asserted_by.as_str())?;
         self.doc
-            .put(&entry, "asserted_at", claim.asserted_at.timestamp_millis())?;
+            .put(&entry, "asserted_at", ts::unix_millis(claim.asserted_at))?;
         self.doc.commit();
 
         let bytes = self.doc.save_incremental();
@@ -266,14 +267,14 @@ fn read_claim(doc: &AutoCommit, entry: &ObjId) -> Result<Claim> {
     let props_str = get_str(doc, entry, "props")?;
     let props: serde_json::Value = serde_json::from_str(&props_str)?;
     let valid_from_ms = get_int(doc, entry, "valid_from")?;
-    let valid_from = chrono::DateTime::from_timestamp_millis(valid_from_ms).ok_or_else(|| {
+    let valid_from = ts::from_unix_millis(valid_from_ms).ok_or_else(|| {
         Error::Corrupt(format!(
             "valid_from {} not a valid timestamp_ms",
             valid_from_ms
         ))
     })?;
     let valid_until = match get_int_opt(doc, entry, "valid_until")? {
-        Some(ms) => Some(chrono::DateTime::from_timestamp_millis(ms).ok_or_else(|| {
+        Some(ms) => Some(ts::from_unix_millis(ms).ok_or_else(|| {
             Error::Corrupt(format!("valid_until {} not a valid timestamp_ms", ms))
         })?),
         None => None,
@@ -282,7 +283,7 @@ fn read_claim(doc: &AutoCommit, entry: &ObjId) -> Result<Claim> {
     let parent_asserter: Option<AsserterId> = get_str_opt(doc, entry, "parent_asserter")?;
     let asserted_by = get_str(doc, entry, "asserted_by")?;
     let asserted_at_ms = get_int(doc, entry, "asserted_at")?;
-    let asserted_at = chrono::DateTime::from_timestamp_millis(asserted_at_ms).ok_or_else(|| {
+    let asserted_at = ts::from_unix_millis(asserted_at_ms).ok_or_else(|| {
         Error::Corrupt(format!(
             "asserted_at {} not a valid timestamp_ms",
             asserted_at_ms

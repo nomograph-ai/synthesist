@@ -10,6 +10,7 @@
 pub mod claim;
 pub mod error;
 pub mod store;
+mod ts;
 
 // v3 substrate modules.
 pub mod asserter;

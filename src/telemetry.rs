@@ -62,12 +62,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use chrono::Utc;
 use serde::Serialize;
 use spargebra::Query;
 use spargebra::SparqlParser;
 use spargebra::algebra::{Expression, GraphPattern};
 use spargebra::term::{NamedNodePattern, TermPattern};
+use time::macros::format_description;
+use time::{OffsetDateTime, UtcOffset};
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -169,7 +170,7 @@ impl TelemetryWriter {
         let (bgp_shape, filter_kinds) = derive_shape(sparql);
 
         let record = TelemetryRecord {
-            ts: Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            ts: iso_seconds(OffsetDateTime::now_utc()),
             surface,
             bgp_shape,
             filter_kinds,
@@ -395,6 +396,17 @@ fn classify_filter(expr: &Expression) -> String {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+/// Format `dt` as `YYYY-MM-DDTHH:MM:SSZ`: UTC, whole seconds, trailing
+/// `Z`. Telemetry lines do not need sub-second precision.
+fn iso_seconds(dt: OffsetDateTime) -> String {
+    let fmt = format_description!("[year]-[month]-[day]T[hour]:[minute]:[second]Z");
+    // Formatting a calendar date-time with a literal-only description
+    // cannot fail: every component is present and nothing is fallible.
+    dt.to_offset(UtcOffset::UTC)
+        .format(fmt)
+        .expect("telemetry timestamp format is infallible")
+}
 
 #[cfg(test)]
 mod tests {

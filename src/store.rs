@@ -358,8 +358,7 @@ impl SynthStore {
         // clock once and use it for BOTH the @id hash AND the
         // generatedAtTime field so the two stay consistent within the
         // emitted document.
-        let now = chrono::Utc::now();
-        let generated_at = now.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+        let generated_at = crate::wire_format::iso_millis(time::OffsetDateTime::now_utc());
         let claim_id = compute_claim_id(&claim_type, &props, asserter, &generated_at);
 
         let doc = build_jsonld_doc(
