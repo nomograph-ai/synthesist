@@ -447,6 +447,50 @@ fn hash_log(path: &Path, at: Option<u64>) -> Result<Option<Hashed>> {
     }))
 }
 
+/// Read `path` whole and return its bytes with the record describing
+/// exactly those bytes (metadata taken from the same handle before
+/// reading, as [`capture`] does). `None` if the file does not exist or
+/// is not a regular file.
+///
+/// The index ingests from these bytes, so the record it stores always
+/// vouches for exactly what it indexed: there is no window between
+/// hashing a log and reading it.
+pub(crate) fn read_log(path: &Path) -> Result<Option<(LogRecord, Vec<u8>)>> {
+    let mut f = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("open {}", path.display())),
+    };
+    let captured_ns = now_ns();
+    let meta = f
+        .metadata()
+        .with_context(|| format!("stat {}", path.display()))?;
+    if !meta.is_file() {
+        return Ok(None);
+    }
+    let stat = FileStat::of(&meta);
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    f.read_to_end(&mut bytes)
+        .with_context(|| format!("read {}", path.display()))?;
+    let line_end = bytes
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |i| i as u64 + 1);
+    let record = LogRecord {
+        len: bytes.len() as u64,
+        hash: blake3::hash(&bytes).to_hex().to_string(),
+        line_end,
+        stat,
+        captured_ns,
+    };
+    Ok(Some((record, bytes)))
+}
+
+/// blake3 (hex) of `bytes`, the form [`LogRecord::hash`] uses.
+pub(crate) fn hash_hex(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
 /// Read and hash every log under `claims_dir`. Reads every byte; used
 /// when there is no stored signal to compare with (first build, or an
 /// index built by another binary).

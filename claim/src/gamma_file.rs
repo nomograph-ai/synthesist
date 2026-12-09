@@ -1,4 +1,4 @@
-//! Publishing a freshly built gamma index file.
+//! Publishing a gamma index file, and the mode it is shared in.
 //!
 //! A rebuild never rewrites the live index file in place. It builds a
 //! complete index in a uniquely named temp file in the same directory
@@ -24,8 +24,16 @@
 //! published index (same inode), so the building process never has to
 //! reopen the path, and the published file is never held for writing,
 //! so other processes' shared read-only opens never wait on a builder.
+//!
+//! An update of a SMALL index ([`copy_and_publish`]) is published the
+//! same way: the published file is copied (through the page cache, so
+//! the copy's pages stay warm), the appended lines are indexed into the
+//! copy, and the copy is renamed over the index. Larger indexes are
+//! updated in place by `gamma_shared`, which is why every process opens
+//! the published file in redb's `SingleWriter` mode
+//! ([`shared_builder`], [`open_read_only_file`]).
 
-use std::fs;
+use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
@@ -33,7 +41,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-use redb::{BackendError, Database, DatabaseError, ReadOnlyDatabase, StorageBackend};
+use redb::{
+    BackendError, ConcurrencyMode, Database, DatabaseError, ReadOnlyDatabase, StorageBackend,
+    StorageError,
+};
 
 /// Separator between the index file name and the unique temp suffix.
 const TEMP_INFIX: &str = ".tmp-";
@@ -192,11 +203,86 @@ pub(crate) fn build_and_publish<T>(
 ) -> Result<(ReadOnlyDatabase, T)> {
     sweep_stale_temps(index_path);
     let tmp = reserve_temp(index_path)?;
-    let mut guard = TempGuard(Some(tmp.clone()));
+    let guard = TempGuard(Some(tmp.clone()));
+    let (db, syncer) = open_temp(&tmp)?;
+    let out = fill(&db)?;
+    let ro = publish(index_path, guard, db, syncer)?;
+    Ok((ro, out))
+}
+
+/// Copy the published index at `index_path` into a temp file, let
+/// `update` modify the copy, then publish it like [`build_and_publish`]:
+/// one `sync_data`, a read-only reopen, a rename. For small indexes
+/// only (the whole file is read into memory); the caller holds the
+/// rebuild lock, so the file does not change while it is copied.
+///
+/// The bytes go through user space on purpose: a kernel copy
+/// (`copy_file_range`, a reflink) would leave the new file's pages out
+/// of the page cache and make the next reads cold. When `update`
+/// returns `None` nothing is published and the temp file is removed.
+pub(crate) fn copy_and_publish<T>(
+    index_path: &Path,
+    update: impl FnOnce(&Database) -> Result<Option<T>>,
+) -> Result<Option<(ReadOnlyDatabase, T)>> {
+    use std::io::Write;
+    sweep_stale_temps(index_path);
+    let bytes = fs::read(index_path).with_context(|| format!("read {}", index_path.display()))?;
+    let tmp = reserve_temp(index_path)?;
+    let guard = TempGuard(Some(tmp.clone()));
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(&bytes))
+        .with_context(|| format!("copy gamma index to {}", tmp.display()))?;
+    drop(bytes);
+    let (db, syncer) = open_temp(&tmp)?;
+    let Some(out) = update(&db)? else {
+        // `guard` removes the temp file.
+        return Ok(None);
+    };
+    let ro = publish(index_path, guard, db, syncer)?;
+    Ok(Some((ro, out)))
+}
+
+/// A builder for the SHARED mode every process opens the published
+/// index in: redb's `SingleWriter` concurrency mode. Read-only handles
+/// take a shared lock on redb's "shared reader byte" and re-read the
+/// header at every read transaction, so they follow the commits of the
+/// one writer that `gamma_shared` lets update the file in place (see
+/// there), while each read transaction keeps its snapshot.
+pub(crate) fn shared_builder() -> redb::Builder {
+    let mut b = redb::Builder::new();
+    b.set_concurrency_mode(ConcurrencyMode::SingleWriter);
+    b
+}
+
+/// Open the index held by `file` read-only, in the shared mode; where
+/// the filesystem has no byte-range locks (redb reports `Unsupported`),
+/// in redb's default exclusive mode instead. Returns the handle and
+/// whether it is in the shared mode: only then may the index be updated
+/// in place.
+pub(crate) fn open_read_only_file(
+    file: File,
+) -> std::result::Result<(ReadOnlyDatabase, bool), DatabaseError> {
+    let spare = file
+        .try_clone()
+        .map_err(|e| DatabaseError::Storage(StorageError::Io(e)))?;
+    match shared_builder().open_read_only_with_backend(redb::backends::FileBackend::new(file)) {
+        Ok(db) => Ok((db, true)),
+        Err(DatabaseError::Storage(StorageError::Unsupported)) => redb::Builder::new()
+            .open_read_only_with_backend(redb::backends::FileBackend::new(spare))
+            .map(|db| (db, false)),
+        Err(e) => Err(e),
+    }
+}
+
+/// Open the temp file `tmp` for building through [`BuildBackend`].
+/// Returns the database and a second handle for the final `sync_data`.
+fn open_temp(tmp: &Path) -> Result<(Database, File)> {
     let file = fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open(&tmp)
+        .open(tmp)
         .with_context(|| format!("open temp gamma index {}", tmp.display()))?;
     let syncer = file
         .try_clone()
@@ -206,8 +292,22 @@ pub(crate) fn build_and_publish<T>(
     };
     let db = Database::builder()
         .create_with_backend(backend)
-        .with_context(|| format!("create temp gamma index {}", tmp.display()))?;
-    let out = fill(&db)?;
+        .with_context(|| format!("open temp gamma index {}", tmp.display()))?;
+    Ok((db, syncer))
+}
+
+/// Close `db` (built in the temp file `guard` holds), make the file
+/// durable, reopen it read-only and rename it over `index_path`.
+fn publish(
+    index_path: &Path,
+    mut guard: TempGuard,
+    db: Database,
+    syncer: File,
+) -> Result<ReadOnlyDatabase> {
+    let tmp = guard
+        .0
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("temp gamma index already released"))?;
     // Close the writable handle: redb records a clean shutdown (a
     // read-only open refuses a file that was not closed cleanly) and
     // releases its exclusive lock.
@@ -217,8 +317,9 @@ pub(crate) fn build_and_publish<T>(
         .sync_data()
         .with_context(|| format!("sync temp gamma index {}", tmp.display()))?;
     drop(syncer);
-    let ro = redb::Builder::new()
-        .open_read_only(&tmp)
+    let file =
+        File::open(&tmp).with_context(|| format!("reopen temp gamma index {}", tmp.display()))?;
+    let (ro, _) = open_read_only_file(file)
         .with_context(|| format!("reopen temp gamma index {} read-only", tmp.display()))?;
     match fs::rename(&tmp, index_path) {
         Ok(()) => {}
@@ -227,7 +328,7 @@ pub(crate) fn build_and_publish<T>(
         // published, so the next process rebuilds.
         Err(e) if e.kind() == ErrorKind::NotFound => {
             guard.disarm();
-            return Ok((ro, out));
+            return Ok(ro);
         }
         Err(e) => {
             return Err(e).with_context(|| {
@@ -243,7 +344,7 @@ pub(crate) fn build_and_publish<T>(
     // The directory is deliberately not fsynced: the index is a cache,
     // and a rename lost in a crash leaves the previous complete index,
     // which the next open finds stale and rebuilds.
-    Ok((ro, out))
+    Ok(ro)
 }
 
 /// Remove temp files of `index_path` left behind by crashed builds.
