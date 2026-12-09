@@ -51,8 +51,11 @@ Consumers route through the public API.
 
 - `claim` -- claim struct, id hash, supersession helpers.
 - `log` -- `LogWriter` / `LogReader` over `claims/<asserter>/log.jsonl`.
-  Appends one JSON-LD doc per line via the temp-file-plus-rename atomic
-  write strategy. The v3 write/read surface.
+  Appends one JSON-LD doc per line with a single `O_APPEND` write under
+  a per-log `flock` (`filelock`), so concurrent writers to one log are
+  safe; a torn trailing line is terminated, never glued onto. The v3
+  write/read surface.
+- `filelock` -- private `flock(2)` wrapper used by `log`.
 - `gamma` -- `Gamma`, the redb-backed POS/PSO typed-query index. A
   derived projection of the log union; rebuilt when `heads` shows the
   logs changed. Replaces the v2 SQLite view and the v3-alpha Oxigraph
