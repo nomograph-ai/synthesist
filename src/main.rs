@@ -4,6 +4,7 @@ mod cmd_campaign;
 mod cmd_conflicts;
 mod cmd_discovery;
 mod cmd_export;
+mod cmd_graph;
 mod cmd_import;
 mod cmd_init;
 mod cmd_jig;
@@ -16,6 +17,7 @@ mod cmd_spec;
 mod cmd_surface;
 mod cmd_task;
 mod cmd_tree;
+mod graph;
 mod integrity;
 mod migrations;
 mod output;
@@ -95,9 +97,11 @@ fn run(cli: cli::Cli) -> anyhow::Result<()> {
         // which simply skips the sticky layer). `active_manifest` returns
         // `None` when no surface is configured -- in that case we filter
         // nothing.
-        let claims_dir = store::SynthStore::discover()
-            .ok()
-            .map(|s| s.root().to_path_buf());
+        // `find_claims_dir` never creates `claims/` (unlike
+        // `SynthStore::discover`, which initialises one when none is
+        // found), so read-only commands such as `graph` leave the
+        // filesystem untouched even on this lookup.
+        let claims_dir = store::find_claims_dir().ok();
         if let Some((reference, manifest)) =
             surface::resolve::active_manifest(cli.manifest.as_deref(), claims_dir.as_deref())?
             && !cli::key_permitted(key, &manifest)
@@ -161,6 +165,8 @@ fn run(cli: cli::Cli) -> anyhow::Result<()> {
         cli::Command::Status
             | cli::Command::Check
             | cli::Command::Conflicts
+            // graph reads the logs directly: no session or phase gate.
+            | cli::Command::Graph(_)
             | cli::Command::Migrate { .. }
             | cli::Command::Export
             | cli::Command::Phase {
@@ -225,6 +231,7 @@ fn run(cli: cli::Cli) -> anyhow::Result<()> {
         cli::Command::Status => cmd_init::cmd_status(),
         cli::Command::Check => cmd_init::cmd_check(),
         cli::Command::Conflicts => cmd_conflicts::cmd_conflicts(),
+        cli::Command::Graph(args) => cmd_graph::run(args),
         cli::Command::Migrate { cmd } => cmd_migrate::run(cmd),
         cli::Command::Tree { cmd } => cmd_tree::run(cmd, &cli.session),
         cli::Command::Spec { cmd } => cmd_spec::run(cmd, &cli.session),

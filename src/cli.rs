@@ -64,6 +64,11 @@ pub enum Command {
     /// List prior claims superseded by more than one live successor
     /// (diamond conflicts). Read-only; needs no session.
     Conflicts,
+    /// Project the whole estate as one JSON graph document
+    /// (`synthesist.graph/1`) for visual renderers and agents.
+    /// Read-only: reads the logs directly, never the gamma index, and
+    /// writes nothing. Needs no session and works in any phase.
+    Graph(GraphArgs),
 
     /// Manage trees (top-level project domains).
     Tree {
@@ -190,6 +195,51 @@ pub enum Command {
         #[command(subcommand)]
         cmd: SurfaceCmd,
     },
+}
+
+// --- Graph ---
+
+/// Flags for `synthesist graph`. All optional; filters AND together.
+#[derive(clap::Args, Debug, Clone)]
+pub struct GraphArgs {
+    /// Only this tree (repeatable).
+    #[arg(long = "tree", value_name = "NAME")]
+    pub trees: Vec<String>,
+    /// Only this spec, as <tree>/<spec> (repeatable).
+    #[arg(long = "spec", value_name = "TREE/SPEC")]
+    pub specs: Vec<String>,
+    /// Only tasks with these statuses (comma-separated). Removed tasks
+    /// adjacent to kept ones stay as ghosts.
+    #[arg(long, value_delimiter = ',', value_name = "CSV")]
+    pub task_status: Vec<String>,
+    /// Only specs with these statuses (comma-separated); their tasks go too.
+    #[arg(long, value_delimiter = ',', value_name = "CSV")]
+    pub spec_status: Vec<String>,
+    /// Only ready tasks (pending, every dependency done).
+    #[arg(long)]
+    pub ready: bool,
+    /// Only human-gated tasks.
+    #[arg(long)]
+    pub gated: bool,
+    /// Case-insensitive text search; adds a `match` field to every node.
+    #[arg(long, value_name = "TEXT")]
+    pub search: Option<String>,
+    /// highlight (default): keep all nodes; filter: keep matches, their
+    /// ancestors and one-hop ghosts.
+    #[arg(long, value_parser = ["highlight", "filter"], value_name = "MODE")]
+    pub search_mode: Option<String>,
+    /// Extra node sets (comma-separated): discoveries, closed-trees.
+    #[arg(long, value_delimiter = ',', value_parser = ["discoveries", "closed-trees"], value_name = "CSV")]
+    pub include: Vec<String>,
+    /// Add a `detail` object with heavier text fields to every node.
+    #[arg(long)]
+    pub detail: bool,
+    /// Drop ghost nodes and their edges.
+    #[arg(long)]
+    pub no_ghosts: bool,
+    /// Output format.
+    #[arg(long, default_value = "json", value_parser = ["json"])]
+    pub format: String,
 }
 
 // --- Surface ---
@@ -791,6 +841,7 @@ const REGISTRY: &[(&str, bool)] = &[
     ("outcome add", true),
     ("outcome list", true),
     // --- v3-alpha additions (not in v2.5 baseline) ---
+    ("graph", false),
     ("overlay list", false),
     ("overlay run", false),
     ("jig run", false),
@@ -829,6 +880,7 @@ pub fn command_key(cmd: &Command) -> Option<&'static str> {
         Command::Status => "status",
         Command::Check => "check",
         Command::Conflicts => "conflicts",
+        Command::Graph(_) => "graph",
         Command::Export => "export",
         Command::Import { .. } => "import",
         Command::Skill { .. } => "skill",

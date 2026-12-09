@@ -156,6 +156,69 @@ pub fn gamma_view_path(claims_dir: &Path) -> PathBuf {
     claims_dir.join(GAMMA_VIEW_DIR)
 }
 
+/// Resolve the `claims/` directory under an explicit data dir
+/// (`SYNTHESIST_DIR` / `--data-dir`). Fails loudly if the dir or its
+/// `claims/` child is missing. Pure lookup: creates nothing.
+fn explicit_claims_dir(dir: &Path) -> Result<PathBuf> {
+    if !dir.exists() {
+        bail!(
+            "SYNTHESIST_DIR / --data-dir points at `{}` which does not exist",
+            dir.display()
+        );
+    }
+    if !dir.is_dir() {
+        bail!(
+            "SYNTHESIST_DIR / --data-dir points at `{}` which is not a directory",
+            dir.display()
+        );
+    }
+    let claims = dir.join(CLAIMS_DIR);
+    if !claims.is_dir() {
+        return Err(anyhow!(
+            "SYNTHESIST_DIR / --data-dir points at `{}` but no `{}/` directory is present there. \
+             Run `synthesist init` in that directory first, or unset the override.",
+            dir.display(),
+            CLAIMS_DIR
+        ));
+    }
+    Ok(claims)
+}
+
+/// Locate an existing `claims/` directory WITHOUT creating one and
+/// without opening the gamma index.
+///
+/// Same resolution order as [`SynthStore::discover`]: `SYNTHESIST_DIR`
+/// (which `--data-dir` sets), then a walk up from the cwd. Where
+/// `discover` falls back to initialising `claims/`, this fails with a
+/// prescriptive error, so read-only callers (`graph`, the surface
+/// lookup in `main`) never mutate the filesystem.
+pub fn find_claims_dir() -> Result<PathBuf> {
+    if let Ok(raw) = std::env::var("SYNTHESIST_DIR")
+        && !raw.is_empty()
+    {
+        return explicit_claims_dir(Path::new(&raw));
+    }
+    let cwd = std::env::current_dir().context("cwd")?;
+    let mut cur = cwd.clone();
+    loop {
+        let candidate = cur.join(CLAIMS_DIR);
+        if candidate.is_dir() {
+            return Ok(candidate);
+        }
+        if !cur.pop() {
+            break;
+        }
+    }
+    if let Some(legacy) = find_legacy_v1_db(&cwd) {
+        return Err(legacy_migration_error(&legacy));
+    }
+    bail!(
+        "no synthesist estate found: no `{CLAIMS_DIR}/` directory in `{}` or any parent. \
+         Run `synthesist init` to create one, or pass `--data-dir <dir containing {CLAIMS_DIR}/>`.",
+        cwd.display()
+    )
+}
+
 /// v3 claim id type. Identical to the substrate's `ClaimId` (an
 /// opaque string carrying the blake3 content hash, hex encoded).
 pub type ClaimId = String;
@@ -206,28 +269,7 @@ impl SynthStore {
     /// if `claims/` is missing -- silent fallback to `init_at` would
     /// mask a misconfigured path.
     fn open_explicit(dir: &Path) -> Result<Self> {
-        if !dir.exists() {
-            bail!(
-                "SYNTHESIST_DIR / --data-dir points at `{}` which does not exist",
-                dir.display()
-            );
-        }
-        if !dir.is_dir() {
-            bail!(
-                "SYNTHESIST_DIR / --data-dir points at `{}` which is not a directory",
-                dir.display()
-            );
-        }
-        let claims = dir.join(CLAIMS_DIR);
-        if !claims.is_dir() {
-            return Err(anyhow!(
-                "SYNTHESIST_DIR / --data-dir points at `{}` but no `{}/` directory is present there. \
-                 Run `synthesist init` in that directory first, or unset the override.",
-                dir.display(),
-                CLAIMS_DIR
-            ));
-        }
-        Self::open_at(&claims)
+        Self::open_at(&explicit_claims_dir(dir)?)
     }
 
     /// Walk up from `start` looking for a `claims/` directory, opening
