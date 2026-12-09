@@ -7,7 +7,7 @@ v2 project (`.amc` claim files under `claims/changes/` and
 
 v3 is v3-native: there is no dual-write. After migration you have a
 v3-only synthesist -- writes go to the per-asserter JSON-LD logs and
-reads go through a disposable redb gamma index (`claims/_view2.gamma`)
+reads go through a disposable redb gamma index (`claims/_index.gamma`)
 rebuilt from those logs. The v2 `.amc` write path is gone;
 `claims/changes/*.amc` stop being written. A minimal v2-read shim in
 `nomograph-claim` remains, used only so this migration can read your
@@ -157,7 +157,7 @@ you are confident in the v3 estate you can delete `claims/changes/`
 (and `claims/snapshot.amc`); the gamma index never reads them.
 
 Commit the per-asserter `claims/<asserter>/log.jsonl` logs and
-`claims/_schema.json` to git. Do NOT commit `claims/_view2.gamma`:
+`claims/_schema.json` to git. Do NOT commit `claims/_index.gamma`:
 it is a disposable, gitignored redb index the runtime rebuilds from
 the logs on demand.
 
@@ -228,7 +228,7 @@ The relevant on-disk surfaces after migration:
 - `claims/<asserter>/log.jsonl` -- v3 JSON-LD logs. The multi-user
   source of truth. Commit these to git.
 - `claims/_schema.json` -- schema version record. Commit it.
-- `claims/_view2.gamma` -- disposable redb gamma index. Gitignored;
+- `claims/_index.gamma` -- disposable redb gamma index. Gitignored;
   safe to delete at any time (costs only a one-time rebuild).
 - `claims/changes/`, `claims/snapshot.amc` -- leftover v2 `.amc`
   files. Read by nothing in v3; kept only for rollback. Delete once
@@ -241,7 +241,7 @@ description of what broke.
 
 ## Upgrading from an earlier v3
 
-Releases after 3.0.1 keep the index in `claims/_view2.gamma`. The old
+Releases after 3.0.1 keep the index in `claims/_index.gamma`. The old
 `claims/_view.gamma` is no longer used and can be deleted. All agents
 sharing one checkout should run the same synthesist version: older
 binaries append without the per-log lock. Developed and tested on Linux
@@ -267,7 +267,7 @@ are overwritten.
 ```sh
 rm -f claims/_schema.json
 rm -rf claims/*/log.jsonl   # removes per-asserter v3 logs
-rm -f claims/_view2.gamma   # removes the disposable gamma index
+rm -f claims/_index.gamma   # removes the disposable gamma index
 ```
 
 ### 3. Reinstall the latest v2 line

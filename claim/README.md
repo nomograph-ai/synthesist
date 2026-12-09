@@ -70,13 +70,13 @@ At project root, under `claims/`:
 |------|---------|---------|
 | `<asserter>/log.jsonl` | yes | Per-asserter append-only JSON-LD log (the source of truth) |
 | `_schema.json` | yes | Store schema version |
-| `_view2.gamma` | no | Disposable redb gamma index, rebuilt from the log union |
+| `_index.gamma` | no | Disposable redb gamma index, rebuilt from the log union |
 
 Each log line is a self-contained JSON-LD document: an inline
 `@context` binding the `synthesist`, `nomograph`, `prov`, and `xsd`
 prefixes, plus `@type`, `@id`, and lowerCamelCase predicate names. The
 multi-user merge is the union of every asserter's log; there is no
-merge step and no textual git conflict. `_view2.gamma` is a local cache
+merge step and no textual git conflict. `_index.gamma` is a local cache
 kept current from per-log records (length, prefix hash, file
 metadata), not line counts; deleting it costs a full rebuild on the next
 read (about 1.8 s on a large synthetic estate: 38k claims, 50 MB of

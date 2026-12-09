@@ -139,19 +139,19 @@ redb "gamma" index rebuilt from the logs.
 claims/
   <asserter>/log.jsonl  # git-tracked, append-only per-asserter JSON-LD log
   _schema.json          # git-tracked, store schema version
-  _view2.gamma          # gitignored, disposable redb gamma index
-  _view2.gamma.lock     # gitignored, serialises index rebuilds
-  _view2.gamma.tmp-*    # gitignored, an index rebuild in progress
+  _index.gamma          # gitignored, disposable redb gamma index
+  _index.gamma.lock     # gitignored, serialises index rebuilds
+  _index.gamma.tmp-*    # gitignored, an index rebuild in progress
 ```
 
 The per-asserter logs are the source of truth. Each line is a
 self-contained JSON-LD document (inline `@context`, lowerCamelCase
-fields). `_view2.gamma` is a redb-backed POS/PSO triple index plus a
+fields). `_index.gamma` is a redb-backed POS/PSO triple index plus a
 canonical-doc table; it is a local cache kept current from per-log records and
 rebuilt on demand. Delete it freely -- it costs only a one-time
 rebuild, which is not free: measured on a large synthetic estate (38k
 claims, 50 MB of logs, 285 MB index) a cold build takes about 1.8 s. A rebuild writes a
-fresh `_view2.gamma.tmp-*` file and renames it over `_view2.gamma`, so
+fresh `_index.gamma.tmp-*` file and renames it over `_index.gamma`, so
 the index never grows across rebuilds; ignore those patterns in git
 too.
 
@@ -166,7 +166,7 @@ they no longer run in the checkout.
 
 ### Upgrading
 
-- The index is now `claims/_view2.gamma`. The old `claims/_view.gamma`
+- The index is now `claims/_index.gamma`. The old `claims/_view.gamma`
   is no longer used and can be deleted.
 - Run the same synthesist version in every agent that shares one
   checkout. Older binaries append to logs without taking the per-log

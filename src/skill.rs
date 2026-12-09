@@ -708,8 +708,8 @@ All state lives in `claims/` at the repo root.
   log per asserter (e.g. `claims/user-local-agd/log.jsonl`), so
   concurrent writers never contend on the same file.
 - `claims/_schema.json` -- git-tracked schema version record.
-- `claims/_view2.gamma` -- gitignored, disposable redb gamma index file
-  (with `_view2.gamma.lock` and `_view2.gamma.tmp-*`, also gitignored).
+- `claims/_index.gamma` -- gitignored, disposable redb gamma index file
+  (with `_index.gamma.lock` and `_index.gamma.tmp-*`, also gitignored).
   The query engine brings it current from the per-asserter logs whenever
   the cache is absent or stale (appended lines are indexed incrementally,
   a removed or rewritten log forces a full rebuild); it carries no

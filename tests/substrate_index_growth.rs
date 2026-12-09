@@ -3,7 +3,7 @@
 //! Each cycle appends one claim (`discovery add`) and then reads
 //! (`status`), which updates the index (in place on large estates, on
 //! a copy on small ones; see `gamma_shared`). Records the size of
-//! `claims/_view2.gamma` after the first build and after every cycle
+//! `claims/_index.gamma` after the first build and after every cycle
 //! and prints one `SUBSTRATE_RESULT` line. `SUBSTRATE_CYCLES` sets K
 //! (default 10; the default-run measurement uses at most 4 so
 //! `make test` stays fast).

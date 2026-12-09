@@ -38,7 +38,7 @@ fn child_hold_index_open() {
     };
     let dir = Path::new(&dir);
     let claims = dir.join("claims");
-    let g = nomograph_claim::gamma::Gamma::open(&claims.join("_view2.gamma"), &claims)
+    let g = nomograph_claim::gamma::Gamma::open(&claims.join("_index.gamma"), &claims)
         .expect("holder: open gamma index");
     let before = g.count_total().expect("holder: count before");
     std::fs::write(dir.join("hold.ready"), before.to_string()).unwrap();

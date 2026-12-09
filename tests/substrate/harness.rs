@@ -77,10 +77,10 @@ impl Estate {
     }
 
     pub fn index_path(&self) -> PathBuf {
-        self.claims().join("_view2.gamma")
+        self.claims().join("_index.gamma")
     }
 
-    /// Size of `claims/_view2.gamma` in bytes (0 if absent).
+    /// Size of `claims/_index.gamma` in bytes (0 if absent).
     pub fn index_bytes(&self) -> u64 {
         std::fs::metadata(self.index_path())
             .map(|m| m.len())

@@ -417,7 +417,7 @@ fn run_differential(base: u64, label: &str) {
         let tmp = tempfile::tempdir().unwrap();
         let claims = tmp.path().join("claims");
         fs::create_dir_all(&claims).unwrap();
-        let index = claims.join("_view2.gamma");
+        let index = claims.join("_index.gamma");
         let mut rng = Rng(seed);
         let mut e = Estate {
             claims: claims.clone(),
@@ -508,7 +508,7 @@ fn torn_line_is_indexed_once_completed() {
     for in_place in [false, true] {
         let tmp = tempfile::tempdir().unwrap();
         let claims = tmp.path().join("claims");
-        let index = claims.join("_view2.gamma");
+        let index = claims.join("_index.gamma");
         fs::create_dir_all(&claims).unwrap();
         let w = LogWriter::new(&claims).unwrap();
         w.append("user:local:t", &env_doc(&id(1), TYPES[0], None))
@@ -574,7 +574,7 @@ fn child_concurrent() {
         parts.next().unwrap().parse::<usize>().unwrap(),
     );
     let claims = dir.join("claims");
-    let index = claims.join("_view2.gamma");
+    let index = claims.join("_index.gamma");
     fs::create_dir_all(&claims).unwrap();
     let w = LogWriter::new(&claims).unwrap();
     let asserter = format!("user:local:conc{child}");
@@ -609,7 +609,7 @@ fn concurrent_updates_match_a_full_rebuild() {
     for round in 0..rounds {
         let tmp = tempfile::tempdir().unwrap();
         let claims = tmp.path().join("claims");
-        let index = claims.join("_view2.gamma");
+        let index = claims.join("_index.gamma");
         fs::create_dir_all(&claims).unwrap();
         let w = LogWriter::new(&claims).unwrap();
         w.append("user:local:seed", &env_doc(&id(0), TYPES[0], None))
@@ -685,7 +685,7 @@ fn crashed_in_place_update_is_rebuilt() {
         let tmp = tempfile::tempdir().unwrap();
         let claims = tmp.path().join("claims");
         fs::create_dir_all(&claims).unwrap();
-        let index = claims.join("_view2.gamma");
+        let index = claims.join("_index.gamma");
         let w = LogWriter::new(&claims).unwrap();
         w.append("user:local:t", &env_doc(&id(1), TYPES[0], None))
             .unwrap();
