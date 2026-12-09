@@ -572,7 +572,8 @@ fn candidate(d: &Value) -> Option<Candidate> {
                 tree,
                 spec,
                 status,
-                note: s(P_NOTE).or_else(|| s(P_SUMMARY)),
+                // Same precedence as `outcome list`: summary, then note.
+                note: s(P_SUMMARY).or_else(|| s(P_NOTE)),
                 linked_spec: s(P_LINKED_SPEC),
                 meta: meta_of(d),
             })
@@ -761,6 +762,29 @@ mod tests {
         })]);
         assert!(r.specs.is_empty());
         assert_eq!(r.skipped_records, 1);
+    }
+
+    #[test]
+    fn outcome_text_prefers_summary_then_note() {
+        let o = |id: &str, props: Value| {
+            let mut d = json!({"@id": id, "@type": "synthesist:Outcome",
+                "prov:generatedAtTime": "2026-01-01T00:00:00Z",
+                "synthesist:tree": "t", "synthesist:spec": "s", "synthesist:status": "completed"});
+            for (k, v) in props.as_object().unwrap() {
+                d[k] = v.clone();
+            }
+            d
+        };
+        let both = records_from_docs([o(
+            "synthesist:claim/1",
+            json!({"synthesist:summary": "the summary", "synthesist:note": "the note"}),
+        )]);
+        assert_eq!(both.outcomes[0].note.as_deref(), Some("the summary"));
+        let note_only = records_from_docs([o(
+            "synthesist:claim/1",
+            json!({"synthesist:note": "the note"}),
+        )]);
+        assert_eq!(note_only.outcomes[0].note.as_deref(), Some("the note"));
     }
 
     #[test]

@@ -988,6 +988,25 @@ mod graph {
     }
 
     #[test]
+    fn search_text_is_trimmed_and_search_mode_needs_search() {
+        let tmp = tempfile::tempdir().unwrap();
+        standard(tmp.path());
+        let dir = tmp.path();
+        let padded = graph_json(dir, &["--search", "  oauth\t", "--search-mode", "filter"]);
+        assert!(node_ids(&padded).contains(&"task:p/s/t3".to_string()));
+        graph_cmd(dir, &["--search-mode", "filter"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(
+                "--search-mode has no effect without --search",
+            ));
+        graph_cmd(dir, &["--search", "   "])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("--search requires non-empty text"));
+    }
+
+    #[test]
     fn detail_on_and_off() {
         let tmp = tempfile::tempdir().unwrap();
         standard(tmp.path());
