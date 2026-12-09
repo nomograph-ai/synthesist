@@ -6,7 +6,12 @@
 //! block with `<`, `>`, `&`, U+2028 and U+2029 written as JSON `\u`
 //! escapes, so no data can close the block or start markup; the
 //! script reads it with `JSON.parse`. A restrictive
-//! Content-Security-Policy forbids every network request.
+//! Content-Security-Policy forbids every network request and allows
+//! exactly the page's own inline script and stylesheet, by SHA-256
+//! hash: no `'unsafe-inline'`, so injected markup can neither run an
+//! event-handler attribute nor apply a `style` attribute. (A meta CSP
+//! cannot stop top-level navigation; the real defence is that the
+//! script never turns document text into markup unescaped.)
 //!
 //! A `<noscript>` outline (trees > specs > tasks, HTML-escaped) keeps
 //! the file readable with scripting disabled.
@@ -22,6 +27,7 @@ const TEMPLATE: &str = include_str!("../../assets/graph/graph.html");
 const CSS: &str = include_str!("../../assets/graph/graph.css");
 const JS: &str = include_str!("../../assets/graph/graph.js");
 
+const MARK_CSP: &str = "@CSP@";
 const MARK_CSS: &str = "/*@CSS@*/";
 const MARK_DATA: &str = "@DATA@";
 const MARK_NOSCRIPT: &str = "@NOSCRIPT@";
@@ -59,6 +65,47 @@ pub fn escape_script_json(json: &str) -> String {
         }
     }
     out
+}
+
+/// Standard base64 (RFC 4648, padded) of `bytes`.
+fn base64(bytes: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(char::from(A[(n >> (18 - 6 * i)) as usize & 63]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// CSP source expression for an inline element's exact text.
+fn csp_hash(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("'sha256-{}'", base64(&Sha256::digest(text.as_bytes())))
+}
+
+/// The page's Content-Security-Policy: nothing from the network, and
+/// only the inline script and style whose hashes are given. The JSON
+/// data block is `type="application/json"`, never executed, so it
+/// needs no hash.
+fn csp(script: &str, style: &str) -> String {
+    format!(
+        "default-src 'none'; script-src {}; style-src {}; img-src data:; \
+         base-uri 'none'; form-action 'none'",
+        csp_hash(script),
+        csp_hash(style)
+    )
 }
 
 /// Replace each marker, in order, exactly once. Markers are searched
@@ -150,6 +197,7 @@ pub fn render(doc: &Document) -> Result<String> {
     fill(
         TEMPLATE,
         &[
+            (MARK_CSP, &csp(JS, CSS)),
             (MARK_CSS, CSS),
             (MARK_NOSCRIPT, &outline(doc)),
             (MARK_DATA, &data),
@@ -174,7 +222,7 @@ mod tests {
     fn assets_cannot_close_their_own_elements() {
         assert!(!CSS.to_ascii_lowercase().contains("</style"));
         assert!(!JS.to_ascii_lowercase().contains("</script"));
-        for mark in [MARK_CSS, MARK_NOSCRIPT, MARK_DATA, MARK_JS] {
+        for mark in [MARK_CSP, MARK_CSS, MARK_NOSCRIPT, MARK_DATA, MARK_JS] {
             assert_eq!(TEMPLATE.matches(mark).count(), 1, "{mark}");
         }
     }
@@ -225,6 +273,81 @@ mod tests {
             if let Some(label) = n["label"].as_str() {
                 assert!(html.contains(&escape_html(label)), "{label}");
             }
+        }
+    }
+
+    /// Text between the first `open` (an element's whole start tag) and
+    /// the next `close`.
+    fn element_text<'a>(html: &'a str, open: &str, close: &str) -> &'a str {
+        let start = html.find(open).unwrap() + open.len();
+        let len = html[start..].find(close).unwrap();
+        &html[start..start + len]
+    }
+
+    #[test]
+    fn base64_matches_rfc4648_vectors() {
+        for (input, want) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64(input.as_bytes()), want);
+        }
+        // SHA-256 of "abc" (FIPS 180-2), base64.
+        assert_eq!(
+            csp_hash("abc"),
+            "'sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0='"
+        );
+    }
+
+    #[test]
+    fn csp_hashes_match_the_emitted_inline_blocks() {
+        let html = render(&fixtures::doc()).unwrap();
+        let policy = element_text(
+            &html,
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"",
+            "\">",
+        );
+        let script = element_text(&html, "<script>", "</script>");
+        let style = element_text(&html, "<style>", "</style>");
+        assert_eq!(script, JS);
+        assert_eq!(style, CSS);
+        assert!(
+            policy.contains(&format!("script-src {};", csp_hash(script))),
+            "{policy}"
+        );
+        assert!(
+            policy.contains(&format!("style-src {};", csp_hash(style))),
+            "{policy}"
+        );
+        for directive in [
+            "default-src 'none'",
+            "base-uri 'none'",
+            "form-action 'none'",
+        ] {
+            assert!(policy.contains(directive), "{policy}");
+        }
+        assert!(!policy.contains("unsafe"), "{policy}");
+        // Exactly one executable inline script and one style element.
+        let lower = html.to_ascii_lowercase();
+        assert_eq!(lower.matches("<script>").count(), 1);
+        assert_eq!(lower.matches("<style").count(), 1);
+        // Inline handlers and style attributes would be blocked; the
+        // assets must not rely on them.
+        for asset in [TEMPLATE, JS] {
+            let a = asset.to_ascii_lowercase();
+            assert!(
+                !a.contains(" style=\""),
+                "inline style attribute in an asset"
+            );
+            assert!(
+                !a.contains(" onclick=") && !a.contains(" onload="),
+                "inline handler"
+            );
         }
     }
 
