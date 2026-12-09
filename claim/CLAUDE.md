@@ -42,12 +42,12 @@ local cache rebuilt from the union.
 |------|---------|---------|
 | `claims/<asserter>/log.jsonl` | yes | Per-asserter append-only JSON-LD log |
 | `claims/config.toml` | yes | Schema version |
-| `claims/_view2.gamma` | no | redb gamma index (disposable cache) |
-| `claims/_view2.gamma.lock` | no | rebuild lock (flock), holder stamp |
-| `claims/_view2.gamma.tmp-*` | no | rebuild in progress (or crashed) |
+| `claims/_index.gamma` | no | redb gamma index (disposable cache) |
+| `claims/_index.gamma.lock` | no | rebuild lock (flock), holder stamp |
+| `claims/_index.gamma.tmp-*` | no | rebuild in progress (or crashed) |
 
 The index file name is the consumer's choice (synthesist passes
-`_view2.gamma`; binaries up to synthesist 3.0.1 used `_view.gamma`
+`_index.gamma`; binaries up to synthesist 3.0.1 used `_view.gamma`
 with exclusive opens, and the new name keeps them apart). The lock and
 temp names derive from it.
 

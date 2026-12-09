@@ -139,18 +139,18 @@ redb "gamma" index rebuilt from the logs.
 claims/
   <asserter>/log.jsonl  # git-tracked, append-only per-asserter JSON-LD log
   _schema.json          # git-tracked, store schema version
-  _view2.gamma          # gitignored, disposable redb gamma index
-  _view2.gamma.lock     # gitignored, serialises index rebuilds
-  _view2.gamma.tmp-*    # gitignored, an index rebuild in progress
+  _index.gamma          # gitignored, disposable redb gamma index
+  _index.gamma.lock     # gitignored, serialises index rebuilds
+  _index.gamma.tmp-*    # gitignored, an index rebuild in progress
 ```
 
 The per-asserter logs are the source of truth. Each line is a
 self-contained JSON-LD document (inline `@context`, lowerCamelCase
-fields). `_view2.gamma` is a redb-backed POS/PSO triple index plus a
+fields). `_index.gamma` is a redb-backed POS/PSO triple index plus a
 canonical-doc table; it is a local cache keyed on the logs' heads and
 rebuilt on demand. Delete it freely -- it costs only a one-time
 rebuild (measured ~60 ms on a 1.5K-claim corpus). A rebuild writes a
-fresh `_view2.gamma.tmp-*` file and renames it over `_view2.gamma`, so
+fresh `_index.gamma.tmp-*` file and renames it over `_index.gamma`, so
 the index never grows across rebuilds; ignore those patterns in git
 too.
 
