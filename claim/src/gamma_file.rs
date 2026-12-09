@@ -235,11 +235,16 @@ pub(crate) fn copy_and_publish<T>(
         .and_then(|mut f| f.write_all(&bytes))
         .with_context(|| format!("copy gamma index to {}", tmp.display()))?;
     drop(bytes);
-    let (db, syncer) = open_temp(&tmp)?;
+    let (mut db, syncer) = open_temp(&tmp)?;
     let Some(out) = update(&db)? else {
         // `guard` removes the temp file.
         return Ok(None);
     };
+    // A small redb file doubles when a commit outgrows it; compact so
+    // the published copy (and the next update's copy) stays the size of
+    // its data. Cheap here: the temp file is written without fsyncs.
+    db.compact(redb::CompactionMode::Balanced)
+        .context("compact updated gamma index")?;
     let ro = publish(index_path, guard, db, syncer)?;
     Ok(Some((ro, out)))
 }
