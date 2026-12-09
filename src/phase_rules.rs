@@ -22,7 +22,7 @@
 //! | plan    | all except task claim, done, block                           |
 //! | agree   | none                                                         |
 //! | execute | all except spec add; task add, cancel, update, acceptance    |
-//! | reflect | all except task claim, done, update, acceptance              |
+//! | reflect | all except task claim, done, update, acceptance, add, cancel |
 //! | replan  | all except task claim, done                                  |
 //! | report  | discovery add, spec update                                   |
 
@@ -85,7 +85,10 @@ pub fn accepts(phase: Phase, top: &str, sub: &str) -> bool {
         Phase::Execute => {
             !(task(&["add", "cancel", "update", "acceptance"]) || (top == "spec" && sub == "add"))
         }
-        Phase::Reflect => !task(&["claim", "done", "update", "acceptance"]),
+        // REFLECT can return straight to EXECUTE, so nothing that changes
+        // the task plan is accepted here: that goes through REPLAN and
+        // AGREE. Reset, block and wait only record what happened.
+        Phase::Reflect => !task(&["claim", "done", "update", "acceptance", "add", "cancel"]),
         Phase::Replan => !task(&["claim", "done"]),
         Phase::Report => matches!((top, sub), ("discovery", "add") | ("spec", "update")),
     }
@@ -230,6 +233,8 @@ mod tests {
                     ("task", "done"),
                     ("task", "update"),
                     ("task", "acceptance"),
+                    ("task", "add"),
+                    ("task", "cancel"),
                 ],
             ),
             (Replan, &[("task", "claim"), ("task", "done")]),
@@ -291,10 +296,7 @@ mod tests {
             "{err}"
         );
         let err = check_write(Report, "task", "add").unwrap_err().to_string();
-        assert!(
-            err.contains("it is accepted in: plan, reflect, replan."),
-            "{err}"
-        );
+        assert!(err.contains("it is accepted in: plan, replan."), "{err}");
         let err = check_write(Agree, "spec", "update")
             .unwrap_err()
             .to_string();

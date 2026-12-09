@@ -1522,9 +1522,15 @@ fn phase_accepts(phase: &str, write: &str) -> bool {
             "task acceptance",
         ]
         .contains(&w),
-        ("reflect", w) => {
-            !["task claim", "task done", "task update", "task acceptance"].contains(&w)
-        }
+        ("reflect", w) => ![
+            "task claim",
+            "task done",
+            "task update",
+            "task acceptance",
+            "task add",
+            "task cancel",
+        ]
+        .contains(&w),
         ("replan", w) => !["task claim", "task done"].contains(&w),
         ("report", w) => ["discovery add", "spec update"].contains(&w),
         _ => unreachable!(),
