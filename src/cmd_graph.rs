@@ -53,10 +53,15 @@ fn options_from_args(args: &GraphArgs) -> Result<(Options, Format)> {
         .iter()
         .map(|s| parse_tree_spec(s))
         .collect::<Result<Vec<_>>>()?;
-    let search = match args.search.as_deref() {
-        Some(q) if q.trim().is_empty() => bail!("--search requires non-empty text"),
+    let search = match args.search.as_deref().map(str::trim) {
+        Some("") => bail!("--search requires non-empty text"),
         other => other.map(str::to_string),
     };
+    if args.search_mode.is_some() && search.is_none() {
+        bail!(
+            "--search-mode has no effect without --search <TEXT>; add --search or drop --search-mode"
+        );
+    }
     let search_mode = match args.search_mode.as_deref() {
         Some("filter") => SearchMode::Filter,
         _ => SearchMode::Highlight,
