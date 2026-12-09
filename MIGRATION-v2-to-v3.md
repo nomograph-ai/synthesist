@@ -43,7 +43,10 @@ presence can cause confusion once the v3 binary is installed.
 
 v3 JSON-LD logs are dramatically smaller than v2 `.amc` files. The
 storr corpus (143 claims) measured 35.1 MB v2 versus 100.9 KB v3
-(348x). Typical ratios are 200-400x.
+(348x). Typical ratios are 200-400x. These ratios compare git-tracked
+bytes only (v2 `.amc` files versus v3 logs); the local, gitignored
+gamma index adds roughly 5 to 6 times the size of the logs on disk
+(285 MB of index for 50 MB of logs on a large synthetic estate).
 
 ```sh
 du -sb claims/
@@ -235,6 +238,14 @@ If you encounter problems before you have deleted the v2 files, the
 v2 store is still there to fall back to (see "Rollback" below). File
 issues at <https://gitlab.com/nomograph/synthesist/-/issues> with a
 description of what broke.
+
+## Upgrading from an earlier v3
+
+Releases after 3.0.1 keep the index in `claims/_view2.gamma`. The old
+`claims/_view.gamma` is no longer used and can be deleted. All agents
+sharing one checkout should run the same synthesist version: older
+binaries append without the per-log lock. Developed and tested on Linux
+only; macOS is untested.
 
 ## Rollback
 

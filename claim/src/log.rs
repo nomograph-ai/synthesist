@@ -40,9 +40,9 @@
 //!   edit that dropped the final newline), it parses and is kept.
 //!
 //! Removing the fragment instead (truncating to the last `\n`) was
-//! rejected: the `heads` staleness signal is a per-file line count, and
-//! truncate-then-append would leave the count unchanged while the
-//! content changed, so a cached index could miss the new claim.
+//! rejected: it would remove bytes the index's per-log record (the
+//! `heads` staleness signal) may already cover, so the log would read
+//! as rewritten and force a full index rebuild.
 //!
 //! ### Readers see whole appends only
 //!
