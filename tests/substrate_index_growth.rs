@@ -66,7 +66,6 @@ fn index_size_is_measured() {
 /// Desired end state: rebuilding the same data does not grow the file.
 /// Allows 25% slack over the first build plus the new claims.
 #[test]
-#[ignore = "substrate t5: stop index growth across rebuilds"]
 fn index_does_not_grow_across_rebuilds() {
     let v = measure(harness::env_usize("SUBSTRATE_CYCLES", 10));
     let first = v["first_build_bytes"].as_u64().unwrap();
