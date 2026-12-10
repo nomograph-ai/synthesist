@@ -152,6 +152,14 @@ apply to new writes only: estates written by 3.0.0 stay readable, and
   matched the old strings (`status is ...; cannot claim (must be
   pending)`, `no writes allowed in REPORT phase`, `acceptance check
   failed: ...`) must be updated.
+- Every refusal says what to do next. A status refusal prints the
+  commands that lead there (``To get there, run `synthesist task reset
+  k/s t1`, then `synthesist task claim k/s t1`; then run `task done`
+  again.``). A phase refusal prints the legal sequence of phases (`Legal
+  path: orient -> plan -> agree -> execute`) and says when it passes
+  through the human's approval. An ownership refusal says whether the
+  owning session is still open, closed, or was never started. The
+  human-gate refusal tells the agent to stop and ask.
 - `synthesist skill` describes the enforced rules: the per-phase write
   table, what `--force` does and does not override, a new Task Lifecycle
   section (transitions, claim preconditions, ownership, acceptance), the
