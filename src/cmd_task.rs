@@ -36,7 +36,8 @@ fn load_for(
     let path = format!("{tree}/{spec}/{task_id}");
     task_rules::check_transition(&path, status, action)?;
     let owner = props.get("owner").and_then(|v| v.as_str());
-    if task_rules::check_owner(&path, owner, action, actor)? {
+    let owner_state = |id: &str| crate::session_rules::describe_owner(store, id);
+    if task_rules::check_owner(&path, owner, action, actor, owner_state)? {
         // Forced takeover: the task now belongs to the acting session.
         props["owner"] = json!(actor.session_id().unwrap_or_default());
     }

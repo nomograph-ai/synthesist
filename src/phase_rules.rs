@@ -67,10 +67,97 @@ pub fn check_transition(current: Phase, target: Phase, force: bool) -> Result<()
         ""
     };
     bail!(
-        "invalid phase transition: {} -> {} (valid: {valid}){note}",
+        "invalid phase transition: {} -> {} (valid: {valid}){note}. {}",
         current.as_str(),
         target.as_str(),
+        transition_direction(current, target),
     );
+}
+
+/// The shortest sequence of legal transitions from `from` to a phase
+/// satisfying `wanted`, both ends included. `None` when no such phase
+/// can be reached.
+fn route(from: Phase, wanted: impl Fn(Phase) -> bool) -> Option<Vec<Phase>> {
+    let mut frontier = vec![vec![from]];
+    let mut seen = vec![from];
+    while !frontier.is_empty() {
+        let mut next = Vec::new();
+        for path in frontier {
+            let at = *path.last().expect("paths are never empty");
+            if wanted(at) {
+                return Some(path);
+            }
+            for to in at.valid_transitions() {
+                if !seen.contains(to) {
+                    seen.push(*to);
+                    let mut longer = path.clone();
+                    longer.push(*to);
+                    next.push(longer);
+                }
+            }
+        }
+        frontier = next;
+    }
+    None
+}
+
+fn arrows(path: &[Phase]) -> String {
+    path.iter()
+        .map(|p| p.as_str())
+        .collect::<Vec<_>>()
+        .join(" -> ")
+}
+
+const AGREE_NOTE: &str = " AGREE is the human's approval of the plan: present it and wait \
+                          for their answer before `phase set execute`.";
+const NEW_SESSION_NOTE: &str = "start a new session to continue \
+                                (`synthesist session start <id>`).";
+
+/// What to do instead of a refused transition: the legal sequence of
+/// phases that reaches the target.
+fn transition_direction(current: Phase, target: Phase) -> String {
+    if current == target {
+        return format!("The session is already in {}.", current.as_str());
+    }
+    match route(current, |p| p == target) {
+        Some(path) => {
+            let through_agree = path[1..].contains(&Phase::Agree);
+            format!(
+                "Legal path: {}, one `synthesist phase set <phase>` at a time.{}",
+                arrows(&path),
+                if through_agree { AGREE_NOTE } else { "" }
+            )
+        }
+        None => format!(
+            "No path leads from {} to {} in this session; {NEW_SESSION_NOTE}",
+            current.as_str(),
+            target.as_str()
+        ),
+    }
+}
+
+/// How to reach a phase that accepts `<top> <sub>` from `phase`.
+fn write_direction(phase: Phase, top: &str, sub: &str) -> String {
+    match route(phase, |p| accepts(p, top, sub)) {
+        Some(path) => {
+            let goal = *path.last().expect("paths are never empty");
+            let replans = matches!(goal, Phase::Plan | Phase::Replan)
+                && matches!(phase, Phase::Agree | Phase::Execute | Phase::Reflect);
+            let note = if replans {
+                " That changes the agreed plan, so the human must agree again before \
+                 work resumes (replan -> agree -> execute)."
+            } else if path[1..].contains(&Phase::Agree) {
+                AGREE_NOTE
+            } else {
+                ""
+            };
+            format!(" Path from here: {}.{note}", arrows(&path))
+        }
+        None => format!(
+            " No phase reachable from {} accepts it; {NEW_SESSION_NOTE}",
+            phase.as_str()
+        ),
+    }
 }
 
 /// Whether `phase` accepts the write `<top> <sub>` (e.g. `task claim`).
@@ -118,9 +205,10 @@ pub fn check_write(phase: Phase, top: &str, sub: &str) -> Result<()> {
     };
     bail!(
         "phase violation ({name}): `{command}` is not accepted in {upper}; \
-         it is accepted in: {}.{extra} Change phase with `synthesist phase set <phase>`, \
+         it is accepted in: {}.{extra}{} Change phase with `synthesist phase set <phase>`, \
          or pass --force to override the phase gate.",
         accepted_in.join(", "),
+        write_direction(phase, top, sub),
     );
 }
 
@@ -128,6 +216,57 @@ pub fn check_write(phase: Phase, top: &str, sub: &str) -> Result<()> {
 mod tests {
     use super::*;
     use Phase::*;
+
+    #[test]
+    fn refused_transitions_print_the_legal_path() {
+        let err = |from, to| check_transition(from, to, true).unwrap_err().to_string();
+        // Resuming agreed work in a fresh session.
+        let resume = err(Orient, Execute);
+        assert!(
+            resume.contains("Legal path: orient -> plan -> agree -> execute, one"),
+            "{resume}"
+        );
+        assert!(
+            resume.contains("AGREE is the human's approval of the plan"),
+            "{resume}"
+        );
+        assert!(
+            err(Replan, Execute).contains("Legal path: replan -> agree -> execute"),
+            "{}",
+            err(Replan, Execute)
+        );
+        assert!(err(Execute, Execute).ends_with("The session is already in execute."));
+        assert!(err(Report, Execute).contains("No path leads from report to execute"));
+
+        let unforced = check_transition(Execute, Replan, false)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            unforced.ends_with("Legal path: execute -> reflect -> replan, one `synthesist phase set <phase>` at a time."),
+            "{unforced}"
+        );
+    }
+
+    #[test]
+    fn refused_writes_print_the_path_to_a_phase_that_accepts_them() {
+        let err = |phase, sub| check_write(phase, "task", sub).unwrap_err().to_string();
+        let change = err(Execute, "update");
+        assert!(
+            change.contains(
+                "Path from here: execute -> reflect -> replan. That changes the agreed plan, \
+                 so the human must agree again before work resumes (replan -> agree -> execute)."
+            ),
+            "{change}"
+        );
+        assert!(err(Reflect, "add").contains("Path from here: reflect -> replan."));
+        let claim = err(Orient, "claim");
+        assert!(
+            claim.contains("Path from here: orient -> plan -> agree -> execute. AGREE is"),
+            "{claim}"
+        );
+        assert!(err(Replan, "done").contains("Path from here: replan -> agree -> execute."));
+        assert!(err(Report, "claim").contains("No phase reachable from report accepts it"));
+    }
 
     #[test]
     fn unforced_transitions_follow_the_graph() {
@@ -183,7 +322,9 @@ mod tests {
             .to_string();
         assert_eq!(
             err,
-            "invalid phase transition: report -> plan (valid: none)"
+            "invalid phase transition: report -> plan (valid: none). No path leads from report to \
+             plan in this session; start a new session to continue \
+             (`synthesist session start <id>`)."
         );
     }
 

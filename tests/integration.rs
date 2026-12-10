@@ -2740,3 +2740,170 @@ fn test_skill_error_examples_are_real() {
     run("factory-02", &["phase", "set", "execute"]);
     quoted(&run("factory-02", &["task", "done", "upstream/auth", "t1"]));
 }
+
+// -----------------------------------------------------------------------------
+// Refusals direct the agent to the legal path (enforcement t21)
+// -----------------------------------------------------------------------------
+
+/// Run the `synthesist ...` commands a refusal prints, in order, as the
+/// same session. Returns how many it ran.
+fn follow_directions(dir: &TempDir, session: &str, error: &str) -> usize {
+    let mut ran = 0;
+    for piece in error.split('`').skip(1).step_by(2) {
+        let Some(args) = piece.strip_prefix("synthesist ") else {
+            continue;
+        };
+        if args.contains('<') {
+            continue;
+        }
+        let args: Vec<&str> = args.split_whitespace().collect();
+        let (ok, _, err) = run_as(dir, session, &args);
+        assert!(ok, "directed command `{piece}` failed: {err}");
+        ran += 1;
+    }
+    ran
+}
+
+/// A waiting task cannot be completed directly; the refusal prints the
+/// commands that get it there, and running exactly those works.
+#[test]
+fn test_waiting_task_refusal_gives_a_route_that_works() {
+    let tmp = estate_with_task_in("waiting");
+    enter(&tmp, "execute");
+    let err = err_text(&tmp, &["task", "done", "k/s", "t1"]);
+    assert!(
+        err.contains(
+            "task k/s/t1 is waiting; `task done` is accepted only from: in_progress. \
+             To get there, run `synthesist task reset k/s t1`, then \
+             `synthesist task claim k/s t1`; then run `task done` again."
+        ),
+        "{err}"
+    );
+    assert_eq!(follow_directions(&tmp, "s1", &err), 2);
+    ok_json(&tmp, &["task", "done", "k/s", "t1"]);
+    assert_eq!(show(&tmp, "t1")["status"], "done");
+}
+
+/// A fresh session cannot jump into EXECUTE to resume agreed work; the
+/// refusal prints the phase path, and walking it works.
+#[test]
+fn test_resuming_in_a_new_session_is_directed_through_agree() {
+    let tmp = estate_with_agreed_plan();
+    synth(&tmp)
+        .args(["session", "start", "resume"])
+        .assert()
+        .success();
+    for force in [false, true] {
+        let mut args = vec!["phase", "set", "execute"];
+        if force {
+            args.insert(0, "--force");
+        }
+        let (ok, _, err) = run_as(&tmp, "resume", &args);
+        assert!(!ok);
+        assert!(
+            err.contains("Legal path: orient -> plan -> agree -> execute")
+                && err.contains("AGREE is the human's approval of the plan"),
+            "{err}"
+        );
+    }
+    for phase in ["plan", "agree", "execute"] {
+        let (ok, _, err) = run_as(&tmp, "resume", &["phase", "set", phase]);
+        assert!(ok, "{phase}: {err}");
+    }
+    let (ok, _, err) = run_as(&tmp, "resume", &["task", "claim", "k/s", "t1"]);
+    assert!(ok, "{err}");
+}
+
+/// A plan change attempted during EXECUTE is refused with the path to
+/// REPLAN and the reminder that the human must agree again.
+#[test]
+fn test_plan_change_in_execute_is_directed_to_replan() {
+    let tmp = estate_with_agreed_plan();
+    for args in [
+        &["task", "update", "k/s", "t1", "--summary", "x"][..],
+        &["task", "add", "k/s", "new"][..],
+        &["task", "cancel", "k/s", "t1"][..],
+    ] {
+        let err = err_text(&tmp, args);
+        assert!(
+            err.contains("Path from here: execute -> reflect -> replan.")
+                && err.contains("the human must agree again before work resumes"),
+            "{args:?}: {err}"
+        );
+    }
+    // Walking the path makes the change acceptable.
+    ok_json(&tmp, &["phase", "set", "reflect"]);
+    ok_json(&tmp, &["phase", "set", "replan"]);
+    ok_json(&tmp, &["task", "add", "k/s", "new"]);
+}
+
+/// The ownership refusal says what state the owning session is in.
+#[test]
+fn test_ownership_refusal_describes_the_owning_session() {
+    let tmp = estate_with_task_in("in_progress");
+    ok_json(&tmp, &["--force", "task", "add", "k/s", "second"]);
+    synth(&tmp)
+        .args(["session", "start", "s2"])
+        .assert()
+        .success();
+    assert!(forced_as(&tmp, "s2", &["phase", "set", "agree"]).0);
+    assert!(run_as(&tmp, "s2", &["phase", "set", "execute"]).0);
+
+    let (_, _, err) = run_as(&tmp, "s2", &["task", "done", "k/s", "t1"]);
+    assert!(
+        err.contains("already owned by s1")
+            && err.contains("Session s1 is still open: check with whoever is running it"),
+        "{err}"
+    );
+
+    // Release s1's work so it can close.
+    assert!(forced_as(&tmp, "s2", &["task", "reset", "--owned-by", "s1"]).0);
+    synth(&tmp)
+        .args(["session", "close", "s1"])
+        .assert()
+        .success();
+    // A session parks a task as waiting and closes: the task is now
+    // owned by a session that will never come back for it.
+    synth(&tmp)
+        .args(["session", "start", "gone"])
+        .assert()
+        .success();
+    assert!(forced_as(&tmp, "gone", &["phase", "set", "agree"]).0);
+    assert!(run_as(&tmp, "gone", &["phase", "set", "execute"]).0);
+    assert!(run_as(&tmp, "gone", &["task", "claim", "k/s", "t1"]).0);
+    assert!(
+        forced_as(
+            &tmp,
+            "gone",
+            &["task", "wait", "k/s", "t1", "--reason", "r"]
+        )
+        .0
+    );
+    synth(&tmp)
+        .args(["session", "close", "gone"])
+        .assert()
+        .success();
+    let (_, _, err) = run_as(&tmp, "s2", &["task", "reset", "k/s", "t1"]);
+    assert!(
+        err.contains("Session gone is closed, so it will not finish the task. Pass --force"),
+        "{err}"
+    );
+    assert!(forced_as(&tmp, "s2", &["task", "reset", "k/s", "t1"]).0);
+    assert_eq!(show(&tmp, "t1")["status"], "pending");
+}
+
+/// The human-gate refusal tells the agent to ask.
+#[test]
+fn test_gate_refusal_tells_the_agent_to_ask() {
+    let tmp = estate_in_plan();
+    ok_json(&tmp, &["task", "add", "k/s", "gated", "--gate", "human"]);
+    plan_to_execute(&tmp);
+    let err = err_text(&tmp, &["task", "claim", "k/s", "t1"]);
+    assert!(
+        err.ends_with("Stop and ask the human; do not supply a name yourself.\n")
+            || err
+                .trim_end()
+                .ends_with("Stop and ask the human; do not supply a name yourself."),
+        "{err}"
+    );
+}

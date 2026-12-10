@@ -122,3 +122,28 @@ pub fn require_no_open_work(store: &SynthStore, id: &str) -> Result<()> {
         owned.join(", ")
     );
 }
+
+/// A sentence about session `id` for a refusal that names it as a
+/// task's owner. Looks at every writer's sessions with that id, since
+/// the owner recorded on a task is only the id.
+pub fn describe_owner(store: &SynthStore, id: &str) -> String {
+    let open = store.session_is_live(id).unwrap_or(false);
+    if open {
+        return format!(
+            "Session {id} is still open: check with whoever is running it before taking \
+             its work."
+        );
+    }
+    let session_type = wf::type_iri("session");
+    let existed = store.iter_claims().is_ok_and(|mut claims| {
+        claims.any(|doc| {
+            doc.get("@type").and_then(|v| v.as_str()) == Some(session_type.as_str())
+                && session_id_of(&doc) == id
+        })
+    });
+    if existed {
+        format!("Session {id} is closed, so it will not finish the task.")
+    } else {
+        format!("Session {id} was never started, so it will not finish the task.")
+    }
+}

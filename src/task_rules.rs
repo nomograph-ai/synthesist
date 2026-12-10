@@ -102,15 +102,67 @@ pub fn check_transition(path: &str, status: &str, action: TaskAction) -> Result<
     if accepted.contains(&status) {
         return Ok(());
     }
-    let hint = match status {
-        "done" | "cancelled" => format!(" A {status} task is final; add a new task instead."),
-        _ => String::new(),
-    };
     bail!(
-        "task {path} is {status}; `task {}` is accepted only from: {}.{hint}",
+        "task {path} is {status}; `task {}` is accepted only from: {}.{}",
         action.command(),
         accepted.join(", "),
+        direction(path, status, action),
     );
+}
+
+/// What to do instead, for a command the transition table refused: the
+/// commands that lead from `status` to one the command is accepted
+/// from. Derived from the table, so it cannot drift from it.
+fn direction(path: &str, status: &str, action: TaskAction) -> String {
+    if matches!(status, "done" | "cancelled") {
+        return format!(" A {status} task is final; add a new task instead.");
+    }
+    if action.resulting_status() == Some(status) {
+        return format!(" The task is already {status}; there is nothing to do.");
+    }
+    let Some(steps) = route(status, action) else {
+        return String::new();
+    };
+    let (tree_spec, id) = path.rsplit_once('/').unwrap_or((path, ""));
+    let steps: Vec<String> = steps
+        .iter()
+        .map(|step| format!("`synthesist task {} {tree_spec} {id}`", step.command()))
+        .collect();
+    format!(
+        " To get there, run {}; then run `task {}` again.",
+        steps.join(", then "),
+        action.command()
+    )
+}
+
+/// The shortest sequence of `reset` and `claim` that takes a task from
+/// `status` to a status `action` is accepted from. `None` when there is
+/// none (the status is final).
+fn route(status: &str, action: TaskAction) -> Option<Vec<TaskAction>> {
+    const MOVES: [TaskAction; 2] = [TaskAction::Reset, TaskAction::Claim];
+    let mut frontier: Vec<(&str, Vec<TaskAction>)> = vec![(status, Vec::new())];
+    let mut seen = vec![status];
+    while !frontier.is_empty() {
+        let mut next = Vec::new();
+        for (at, steps) in frontier {
+            if action.accepted_from().contains(&at) {
+                return Some(steps);
+            }
+            for step in MOVES {
+                let Some(to) = step.resulting_status() else {
+                    continue;
+                };
+                if step.accepted_from().contains(&at) && !seen.contains(&to) {
+                    seen.push(to);
+                    let mut longer = steps.clone();
+                    longer.push(step);
+                    next.push((to, longer));
+                }
+            }
+        }
+        frontier = next;
+    }
+    None
 }
 
 /// Whether some command moves a task from status `old` to `new` under
@@ -144,12 +196,15 @@ impl Actor<'_> {
 /// A task belongs to the session that claimed it until it is reset.
 /// Another session's command on it is refused; `--force` takes the task
 /// over. `claim` is exempt: it is how a task gets an owner. Returns
-/// `true` when the write is a forced takeover.
+/// `true` when the write is a forced takeover. `owner_state` describes
+/// the owning session ("is closed", "is still open", ...) for the
+/// refusal message; it is only called when the command is refused.
 pub fn check_owner(
     path: &str,
     owner: Option<&str>,
     action: TaskAction,
     actor: &Actor<'_>,
+    owner_state: impl FnOnce(&str) -> String,
 ) -> Result<bool> {
     let Some(owner) = owner.filter(|o| !o.is_empty()) else {
         return Ok(false);
@@ -162,8 +217,9 @@ pub fn check_owner(
     }
     bail!(
         "task {path} already owned by {owner}; `task {}` is accepted only from the \
-         owning session. Pass --force to take the task over.",
+         owning session. {} Pass --force to take the task over.",
         action.command(),
+        owner_state(owner),
     );
 }
 
@@ -199,13 +255,21 @@ pub fn check_gate(path: &str, gate: Option<&str>, approved_by: Option<&str>) -> 
     }
     bail!(
         "task {path} has gate=human; `task claim` is accepted only with \
-         --approved-by <name>, naming the person who approved starting it."
+         --approved-by <name>, naming the person who approved starting it. \
+         Stop and ask the human; do not supply a name yourself."
     );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `check_owner` with a fixed description of the owning session.
+    fn own(path: &str, owner: Option<&str>, action: TaskAction, actor: &Actor<'_>) -> Result<bool> {
+        check_owner(path, owner, action, actor, |id| {
+            format!("Session {id} is closed, so it will not finish the task.")
+        })
+    }
 
     const STATUSES: [&str; 6] = [
         "pending",
@@ -244,6 +308,68 @@ mod tests {
     }
 
     #[test]
+    fn refusals_give_the_commands_that_lead_there() {
+        let err = |status, action| {
+            check_transition("k/s/t1", status, action)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(
+            err("waiting", TaskAction::Done).ends_with(
+                "To get there, run `synthesist task reset k/s t1`, then \
+                 `synthesist task claim k/s t1`; then run `task done` again."
+            ),
+            "{}",
+            err("waiting", TaskAction::Done)
+        );
+        assert!(err("blocked", TaskAction::Done).contains("task reset k/s t1`, then"));
+        assert!(
+            err("blocked", TaskAction::Claim)
+                .ends_with("run `synthesist task reset k/s t1`; then run `task claim` again.")
+        );
+        for (status, action) in [
+            ("in_progress", TaskAction::Claim),
+            ("pending", TaskAction::Reset),
+            ("blocked", TaskAction::Block),
+            ("waiting", TaskAction::Wait),
+        ] {
+            assert!(
+                err(status, action).ends_with(&format!(
+                    "The task is already {status}; there is nothing to do."
+                )),
+                "{action:?} from {status}"
+            );
+        }
+        assert!(err("done", TaskAction::Done).ends_with("add a new task instead."));
+    }
+
+    /// Following the printed route always ends in a status the command
+    /// is accepted from, for every refused cell that has a route.
+    #[test]
+    fn every_route_ends_where_the_command_is_accepted() {
+        for action in TaskAction::ALL {
+            for status in STATUSES {
+                let Some(steps) = route(status, action) else {
+                    assert!(
+                        matches!(status, "done" | "cancelled"),
+                        "{action:?} from {status}"
+                    );
+                    continue;
+                };
+                let mut at = status;
+                for step in steps {
+                    assert!(step.accepted_from().contains(&at));
+                    at = step.resulting_status().unwrap();
+                }
+                assert!(
+                    action.accepted_from().contains(&at),
+                    "{action:?} from {status}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn terminal_statuses_accept_nothing() {
         for action in TaskAction::ALL {
             assert!(check_transition("k/s/t1", "done", action).is_err());
@@ -266,7 +392,8 @@ mod tests {
             .to_string();
         assert_eq!(
             err,
-            "task k/s/t1 is pending; `task done` is accepted only from: in_progress."
+            "task k/s/t1 is pending; `task done` is accepted only from: in_progress. \
+             To get there, run `synthesist task claim k/s t1`; then run `task done` again."
         );
     }
 
@@ -299,23 +426,23 @@ mod tests {
         let me = Some("me".to_string());
         let nobody = None;
         // Unowned tasks and the owner's own tasks pass.
-        assert!(!check_owner("p", None, TaskAction::Done, &actor(&me, false)).unwrap());
-        assert!(!check_owner("p", Some(""), TaskAction::Done, &actor(&me, false)).unwrap());
-        assert!(!check_owner("p", Some("me"), TaskAction::Done, &actor(&me, false)).unwrap());
+        assert!(!own("p", None, TaskAction::Done, &actor(&me, false)).unwrap());
+        assert!(!own("p", Some(""), TaskAction::Done, &actor(&me, false)).unwrap());
+        assert!(!own("p", Some("me"), TaskAction::Done, &actor(&me, false)).unwrap());
         // Claim never checks the previous owner.
-        assert!(!check_owner("p", Some("x"), TaskAction::Claim, &actor(&me, false)).unwrap());
+        assert!(!own("p", Some("x"), TaskAction::Claim, &actor(&me, false)).unwrap());
         // Everything else on another session's task is refused...
         for action in TaskAction::ALL {
             if action == TaskAction::Claim {
                 continue;
             }
-            let err = check_owner("k/s/t1", Some("x"), action, &actor(&me, false))
+            let err = own("k/s/t1", Some("x"), action, &actor(&me, false))
                 .unwrap_err()
                 .to_string();
             assert!(err.starts_with("task k/s/t1 already owned by x; "), "{err}");
-            assert!(check_owner("p", Some("x"), action, &actor(&nobody, false)).is_err());
+            assert!(own("p", Some("x"), action, &actor(&nobody, false)).is_err());
             // ...unless forced, which is reported as a takeover.
-            assert!(check_owner("p", Some("x"), action, &actor(&me, true)).unwrap());
+            assert!(own("p", Some("x"), action, &actor(&me, true)).unwrap());
         }
     }
 

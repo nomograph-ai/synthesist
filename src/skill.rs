@@ -596,8 +596,19 @@ listed for a status is refused; `--force` does not override this.
 | `task update`, `task acceptance` | pending, in_progress, blocked, waiting | unchanged |
 
 `done` and `cancelled` are final. To leave `blocked` or `waiting`,
-use `task reset`, then claim again. To redo finished work, add a new
-task.
+use `task reset`, then claim again: a waiting task is finished with
+`task reset`, `task claim`, `task done`. To redo finished work, add a
+new task.
+
+**Resuming work in a new session.** A fresh session starts in ORIENT
+whatever state the spec is in, and EXECUTE is reached only through
+AGREE. To pick up a spec someone already agreed, start a session, read
+the spec and its tasks, then `phase set plan`, `phase set agree`,
+present what you are about to continue, and wait for the human before
+`phase set execute`. Tasks left in_progress by a session that is
+closed can be released with `synthesist --force task reset --owned-by
+<that-session>`; the refusal you get when you touch such a task says
+whether its owner is still open.
 
 **Claiming.** `task claim` is refused unless every dependency is
 done; a cancelled dependency counts as unmet, so rewire it with
@@ -782,16 +793,18 @@ Running them here prints a pointer to the replacement.
 ## Error Handling
 
 Errors return non-zero exit code and a message on stderr. A refusal
-names the thing it is about, its current state, and what would be
-accepted:
+names the thing it is about, its current state, what would be
+accepted, and the commands or phases that lead there. **Follow the
+route the error prints.** Do not reach for `--force` to get past a
+refusal whose message gives you a legal path:
 
 ```
-error: task upstream/auth/t1 is in_progress; `task claim` is accepted only from: pending.
-error: phase violation (plan): `task claim` is not accepted in PLAN; it is accepted in: execute. Change phase with `synthesist phase set <phase>`, or pass --force to override the phase gate.
+error: task upstream/auth/t1 is in_progress; `task claim` is accepted only from: pending. The task is already in_progress; there is nothing to do.
+error: phase violation (plan): `task claim` is not accepted in PLAN; it is accepted in: execute. Path from here: plan -> agree -> execute. AGREE is the human's approval of the plan: present it and wait for their answer before `phase set execute`. Change phase with `synthesist phase set <phase>`, or pass --force to override the phase gate.
 error: task upstream/auth/t2 cannot be claimed: dependency t1 is pending, not done. `task claim` is accepted only when every dependency is done; complete them first, or change the list with `synthesist task update <tree/spec> <id> --depends-on <ids>`.
-error: task upstream/auth/t3 has gate=human; `task claim` is accepted only with --approved-by <name>, naming the person who approved starting it.
-error: task upstream/auth/t1 already owned by research; `task done` is accepted only from the owning session. Pass --force to take the task over.
-error: invalid phase transition: plan -> execute (valid: agree). EXECUTE is entered only from agree or reflect; --force does not skip AGREE
+error: task upstream/auth/t3 has gate=human; `task claim` is accepted only with --approved-by <name>, naming the person who approved starting it. Stop and ask the human; do not supply a name yourself.
+error: task upstream/auth/t1 already owned by research; `task done` is accepted only from the owning session. Session research is still open: check with whoever is running it before taking its work. Pass --force to take the task over.
+error: invalid phase transition: plan -> execute (valid: agree). EXECUTE is entered only from agree or reflect; --force does not skip AGREE. Legal path: plan -> agree -> execute, one `synthesist phase set <phase>` at a time. AGREE is the human's approval of the plan: present it and wait for their answer before `phase set execute`.
 error: session ghost was never started; `task claim` is accepted only from a started, open session. Start it with `synthesist session start ghost`, or see open sessions with `synthesist session list`.
 error: invalid session ID '../main': must not contain path separators or '..'
 ```
