@@ -67,6 +67,10 @@ impl Overlay for PlanAtRiskOverlay {
 
     fn run(&self, gamma: &Gamma) -> Result<Vec<OverlayResult>> {
         let chains = Chains::load(gamma)?;
+        // Read once, on first need: most estates have far more tasks
+        // than pinned specs, and reading every task per spec made this
+        // overlay quadratic.
+        let mut live_tasks: Option<LiveTasks> = None;
         let mut out = Vec::new();
         for spec in gamma.live_heads(&wf::type_iri("spec"), wf::SUPERSEDES_PRED)? {
             let Some(spec_doc) = gamma.doc(&spec)? else {
@@ -86,9 +90,44 @@ impl Overlay for PlanAtRiskOverlay {
                 id: text(&spec_doc, "id"),
             };
             pinned_hits(gamma, &chains, &scope, &snapshot, &agreed_at, &mut out)?;
-            added_hits(gamma, &chains, &scope, &snapshot, &agreed_at, &mut out)?;
+            let tasks = match &live_tasks {
+                Some(tasks) => tasks,
+                None => live_tasks.insert(LiveTasks::load(gamma)?),
+            };
+            added_hits(
+                gamma, &chains, &scope, tasks, &snapshot, &agreed_at, &mut out,
+            )?;
         }
         Ok(out)
+    }
+}
+
+/// Live task heads that are not cancelled, grouped by `(tree, spec)`.
+struct LiveTasks(BTreeMap<(String, String), Vec<(String, Value)>>);
+
+impl LiveTasks {
+    fn load(gamma: &Gamma) -> Result<Self> {
+        let mut by_spec: BTreeMap<(String, String), Vec<(String, Value)>> = BTreeMap::new();
+        for head in gamma.live_heads(&wf::type_iri("task"), wf::SUPERSEDES_PRED)? {
+            let Some(doc) = gamma.doc(&head)? else {
+                continue;
+            };
+            if text(&doc, "status").as_deref() == Some("cancelled") {
+                continue;
+            }
+            let (Some(tree), Some(spec)) = (text(&doc, "tree"), text(&doc, "spec")) else {
+                continue;
+            };
+            by_spec.entry((tree, spec)).or_default().push((head, doc));
+        }
+        Ok(Self(by_spec))
+    }
+
+    fn of(&self, tree: &str, spec: &str) -> &[(String, Value)] {
+        self.0
+            .get(&(tree.to_string(), spec.to_string()))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 }
 
@@ -278,6 +317,7 @@ fn added_hits(
     gamma: &Gamma,
     chains: &Chains,
     scope: &SpecScope<'_>,
+    tasks: &LiveTasks,
     snapshot: &BTreeSet<String>,
     agreed_at: &str,
     out: &mut Vec<OverlayResult>,
@@ -286,17 +326,8 @@ fn added_hits(
     let (Some(tree), Some(spec_id)) = (&scope.tree, &scope.id) else {
         return Ok(());
     };
-    for head in gamma.live_heads(&wf::type_iri("task"), wf::SUPERSEDES_PRED)? {
-        let Some(head_doc) = gamma.doc(&head)? else {
-            continue;
-        };
-        if text(&head_doc, "tree").as_ref() != Some(tree)
-            || text(&head_doc, "spec").as_ref() != Some(spec_id)
-            || text(&head_doc, "status").as_deref() == Some("cancelled")
-        {
-            continue;
-        }
-        let ancestry = chains.ancestry(&head);
+    for (head, head_doc) in tasks.of(tree, spec_id) {
+        let ancestry = chains.ancestry(head);
         if ancestry.iter().any(|claim| snapshot.contains(claim)) {
             continue;
         }
@@ -307,8 +338,8 @@ fn added_hits(
         };
         if created_at.is_some_and(|at| at.as_str() > agreed_at) {
             out.push(scope.hit(
-                &head,
-                &head_doc,
+                head,
+                head_doc,
                 json!({
                     "reason": "added",
                     "changed_fields": [],
