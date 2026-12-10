@@ -33,7 +33,9 @@ mod store;
 mod surface;
 mod task_read;
 mod task_rules;
+mod task_separate;
 mod task_table;
+mod upgrade_guide;
 mod validation;
 mod wire_format;
 
@@ -415,6 +417,7 @@ fn command_path(cmd: &cli::Command) -> (&str, &str) {
                 cli::TaskCmd::Claim { .. } => "claim",
                 cli::TaskCmd::Done { .. } => "done",
                 cli::TaskCmd::Reset { .. } => "reset",
+                cli::TaskCmd::Separate { .. } => "separate",
                 cli::TaskCmd::Block { .. } => "block",
                 cli::TaskCmd::Wait { .. } => "wait",
                 cli::TaskCmd::Cancel { .. } => "cancel",

@@ -18,6 +18,11 @@
 //!   blocker does not exist.
 //! - `orphan_tree` / `orphan_spec`: live claims name a tree with no Tree
 //!   claim, or a spec with no Spec claim.
+//! - `abandoned_task`: in-progress tasks owned by a session that is not
+//!   open.
+//!
+//! Every warning is annotated with what to do about it
+//! (`crate::upgrade_guide`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -33,9 +38,7 @@ use crate::wire_format as wf;
 pub fn check_history(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> {
     illegal_transitions(store, issues)?;
     done_with_unmet_dependencies(store, issues)?;
-    dependency_cycles(store, issues)?;
-    orphans(store, issues)?;
-    duplicate_heads(store, issues)?;
+    blocking(store, issues)?;
     unstarted_sessions(store, issues)?;
     for (kind, path, target) in crate::link_rules::dangling(store)? {
         let field = if kind == "outcome" {
@@ -49,6 +52,72 @@ pub fn check_history(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> 
             "claim_type": kind,
             "message": format!(
                 "{kind} for {path} names {target} in {field}, but no such spec exists"
+            ),
+        }));
+    }
+    crate::upgrade_guide::annotate(issues);
+    Ok(())
+}
+
+/// The warnings that block work until someone acts, annotated. These
+/// read live heads only, so `synthesist status` can afford them.
+pub fn needs_attention(store: &SynthStore) -> Result<Vec<Value>> {
+    let mut issues = Vec::new();
+    blocking(store, &mut issues)?;
+    crate::upgrade_guide::annotate(&mut issues);
+    Ok(issues)
+}
+
+fn blocking(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> {
+    abandoned_tasks(store, issues)?;
+    dependency_cycles(store, issues)?;
+    orphans(store, issues)?;
+    duplicate_heads(store, issues)
+}
+
+/// Flag in-progress tasks whose owning session is closed or was never
+/// started: nobody is working on them and nobody else may, until they
+/// are released. One warning per owning session.
+fn abandoned_tasks(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> {
+    let mut by_owner: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (_, doc) in store.live_docs(&wf::type_iri("task"))? {
+        let task = Value::Object(bare_props(&doc));
+        let owner = str_of(&task, "owner");
+        if str_of(&task, "status") != "in_progress" || owner.is_empty() {
+            continue;
+        }
+        by_owner.entry(owner.to_string()).or_default().push(format!(
+            "{}/{}/{}",
+            str_of(&task, "tree"),
+            str_of(&task, "spec"),
+            str_of(&task, "id")
+        ));
+    }
+    if by_owner.is_empty() {
+        return Ok(());
+    }
+    // Read the open sessions once, not once per owner.
+    let mut open: BTreeSet<String> = BTreeSet::new();
+    for opener in store.live_session_openers()? {
+        if let Some(doc) = store.doc(&opener)? {
+            open.insert(str_of(&Value::Object(bare_props(&doc)), "id").to_string());
+        }
+    }
+    for (owner, mut tasks) in by_owner {
+        if open.contains(&owner) {
+            continue;
+        }
+        tasks.sort();
+        issues.push(json!({
+            "level": "warn",
+            "kind": "abandoned_task",
+            "claim_type": "task",
+            "claim_count": tasks.len(),
+            "message": format!(
+                "{} in_progress task(s) belong to session {owner}, which is not open: {}; \
+                 release them with `synthesist --force task reset --owned-by {owner}`",
+                tasks.len(),
+                tasks.join(", ")
             ),
         }));
     }
@@ -82,7 +151,10 @@ fn illegal_transitions(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()
         };
         let props = v3_to_v2_props(doc);
         let (old, new) = (str_of(prior, "status"), str_of(&props, "status"));
-        if task_rules::step_is_legal(old, new) {
+        // `task separate` moves a head to a new id and changes nothing
+        // else; that is not a step in the task's life.
+        let renumbered = str_of(prior, "id") != str_of(&props, "id") && old == new;
+        if renumbered || task_rules::step_is_legal(old, new) {
             continue;
         }
         let path = format!(
@@ -176,7 +248,11 @@ fn done_with_unmet_dependencies(store: &SynthStore, issues: &mut Vec<Value>) -> 
 fn dependency_cycles(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> {
     let tasks = crate::cmd_init::live_task_props(store)?;
     let mut by_spec: BTreeMap<(String, String), Vec<&Value>> = BTreeMap::new();
-    for task in &tasks {
+    // A loop blocks nothing once its tasks are finished or cancelled.
+    for task in tasks
+        .iter()
+        .filter(|t| !matches!(str_of(t, "status"), "done" | "cancelled"))
+    {
         by_spec
             .entry((str_of(task, "tree").into(), str_of(task, "spec").into()))
             .or_default()
@@ -281,6 +357,31 @@ fn orphans(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> {
 /// `add` commands refuse a second one, but two writers adding the same
 /// name in separate logs cannot be stopped at write time.
 fn duplicate_heads(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> {
+    let mut task_heads: BTreeMap<(String, String, String), usize> = BTreeMap::new();
+    for (_, doc) in store.live_docs(&wf::type_iri("task"))? {
+        let props = Value::Object(bare_props(&doc));
+        let key = (
+            str_of(&props, "tree").to_string(),
+            str_of(&props, "spec").to_string(),
+            str_of(&props, "id").to_string(),
+        );
+        if !key.2.is_empty() {
+            *task_heads.entry(key).or_default() += 1;
+        }
+    }
+    for ((tree, spec, id), count) in task_heads.into_iter().filter(|(_, n)| *n > 1) {
+        issues.push(json!({
+            "level": "warn",
+            "kind": "duplicate_head",
+            "claim_type": "task",
+            "claim_count": count,
+            "message": format!(
+                "task {tree}/{spec}/{id} has {count} live heads; it was added more than once, \
+                 and commands reach only one of them. Give each its own id, in PLAN or \
+                 REPLAN, with `synthesist task separate {tree}/{spec} {id}`"
+            ),
+        }));
+    }
     for (type_name, noun) in [("tree", "tree"), ("spec", "spec")] {
         let mut heads: BTreeMap<String, usize> = BTreeMap::new();
         let mut ids: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -391,6 +492,35 @@ mod tests {
             .append(ClaimType::Session, json!({"id": "s1"}), None)
             .unwrap();
         (dir, store)
+    }
+
+    #[test]
+    fn in_progress_tasks_of_a_session_that_is_not_open_are_abandoned() {
+        let (_dir, mut store) = store();
+        let owned = |id: &str, status: &str, owner: &str| {
+            json!({"tree": "k", "spec": "s", "id": id, "summary": "x",
+                   "status": status, "depends_on": [], "owner": owner})
+        };
+        for props in [
+            owned("t1", "in_progress", "gone"),
+            owned("t2", "in_progress", "gone"),
+            owned("t3", "in_progress", "s1"),
+            owned("t4", "pending", "gone"),
+        ] {
+            store.append(ClaimType::Task, props, None).unwrap();
+        }
+        let issues = needs_attention(&store).unwrap();
+        let abandoned: Vec<&Value> = issues
+            .iter()
+            .filter(|i| i["kind"] == "abandoned_task")
+            .collect();
+        assert_eq!(abandoned.len(), 1, "{issues:?}");
+        assert_eq!(
+            abandoned[0]["message"],
+            "2 in_progress task(s) belong to session gone, which is not open: k/s/t1, k/s/t2; \
+             release them with `synthesist --force task reset --owned-by gone`"
+        );
+        assert_eq!(abandoned[0]["needs_action"], true);
     }
 
     fn task(id: &str, status: &str, deps: &[&str]) -> Value {

@@ -280,6 +280,7 @@ synthesist task done <tree/spec> <id> --skip-verify           # complete without
 synthesist task reset <tree/spec> <id>             # in_progress/blocked/waiting -> pending, clears owner
 synthesist task reset                              # bulk: every in_progress task this session owns
 synthesist --force task reset --owned-by <session> # bulk: another (dead) session's in_progress tasks
+synthesist task separate <tree/spec> <id>          # one id, several live heads: give each its own id (PLAN/REPLAN)
 synthesist task block <tree/spec> <id>             # pending/in_progress/waiting -> blocked
 synthesist task wait <tree/spec> <id> --reason "waiting on MR !123"   # pending/in_progress/blocked -> waiting
 synthesist task cancel <tree/spec> <id> --reason "approach changed"   # any status except done -> cancelled
@@ -705,6 +706,7 @@ synthesist task done <tree/spec> <id> --skip-verify           # complete without
 synthesist task reset <tree/spec> <id>             # in_progress/blocked/waiting -> pending, clears owner
 synthesist task reset                              # bulk: every in_progress task this session owns
 synthesist --force task reset --owned-by <session> # bulk: another (dead) session's in_progress tasks
+synthesist task separate <tree/spec> <id>          # one id, several live heads: give each its own id (PLAN/REPLAN)
 synthesist task block <tree/spec> <id>             # pending/in_progress/waiting -> blocked
 synthesist task wait <tree/spec> <id> --reason "waiting on MR !123"   # pending/in_progress/blocked -> waiting
 synthesist task cancel <tree/spec> <id> --reason "approach changed"   # any status except done -> cancelled
@@ -856,13 +858,46 @@ the rules would refuse today as warnings; they do not fail the check
 | `done_with_unmet_dependencies` | a done task depends on a task that is not done |
 | `dependency_cycle` | tasks of a spec depend on each other in a loop; none can be claimed |
 | `orphan_tree`, `orphan_spec` | claims are filed under a tree or spec that was never created |
-| `duplicate_head` | a tree name or spec id was added more than once |
+| `duplicate_head` | a tree name, spec id or task id was added more than once |
 | `unstarted_session` | a session wrote claims without being started |
 | `dangling_link` | an outcome's linked spec or a campaign blocker does not exist |
+| `abandoned_task` | in-progress tasks belong to a session that is not open |
 
-Most need no action. Two need fixing before work can continue under
-them: create a missing parent with `tree add` or `spec add`, and
-break a cycle with `task update --depends-on`.
+Every warning carries `needs_action` and an `action` saying what to
+do; `summary` gives the totals per kind.
+
+### Working on an estate written before these rules
+
+Nothing has to be migrated. History written by an older release is
+accepted as it is: reads never fail on it, and each task is judged by
+its current status only. The rules apply to what you write next. When
+a command is refused, the error names the legal next step; follow it.
+
+After upgrading, run `synthesist check`. Every warning has an
+`action`, and `summary` groups them. Only warnings with
+`needs_action: true` block work. `synthesist status` lists those under
+`needs_attention`. Run it again after fixing: creating a missing tree
+can reveal specs missing under it.
+
+| What you find | Way out |
+|---|---|
+| Your session id is refused as never started | `synthesist session start <id>`. A session belongs to the user who started it. |
+| A session is in ORIENT and every write is refused | `phase set plan`, `phase set agree`, wait for the human, `phase set execute`. A session that never set a phase is in ORIENT, even if it was working before the upgrade. |
+| A task is in_progress under a session that is closed or was never started | `synthesist --force task reset --owned-by <session>`, then `task claim`. |
+| A task is in_progress under a session that is open but silent | The refusal says when that session last wrote. Ask the human; if it is abandoned, release its tasks as above. |
+| An open session nobody will return to | Release its tasks as above, then `synthesist session close <id>`. Anyone may close it. |
+| A waiting or blocked task that is in fact finished | `task reset`, `task claim`, `task done`. |
+| A pending task that was in fact done earlier | `task claim`, `task done`. |
+| A done or cancelled task that needs more work | Add a new task, in PLAN or REPLAN. `done` and `cancelled` are final. |
+| A task with gate=human | Ask the human, then `task claim --approved-by <name>`. |
+| A task depends on a cancelled or missing task, or on itself | In PLAN or REPLAN, `task update <tree/spec> <id> --depends-on <ids>`. An empty value clears the list. |
+| Acceptance criteria fail, or cannot run on this machine | Fix the failure, or `task done --skip-verify`; the skip is recorded on the task. |
+| Claims sit under a tree or spec that was never created | `tree add <name> --description <text>`, `spec add <tree/spec> --goal <text>`, once. |
+| A closed tree still needs work | `synthesist tree reopen <name>`. |
+| A tree or spec was added twice | `tree close <name> --start-id <id>` for the extra tree head; any `spec update <tree/spec>` for the spec. `check` prints the exact command. |
+| One task id has several live heads | Two writers added a task under the same id, and commands reach only one. In PLAN or REPLAN, `synthesist task separate <tree/spec> <id>`: the oldest keeps the id, each other head gets a new one, nothing is merged. |
+| A spec's agree snapshot is empty | 3.0.0 dropped it on `spec update`. Pin it again in PLAN or REPLAN with `spec update <tree/spec> --agree-snapshot <ids>`. |
+| `illegal_transition`, `done_with_unmet_dependencies`, `dangling_link`, another user's `unstarted_session` | Nothing. They describe the past. |
 
 ### `synthesist check` errors on existing data after upgrading from v2.3.x
 
@@ -977,10 +1012,25 @@ mod tests {
         "### Data Management",
         "## Display Conventions",
         "## Error Handling",
+        "### Working on an estate written before these rules",
         "## Storage",
         // v3 T3.4: SHACL schema reference section
         "## Schema (v3)",
     ];
+
+    /// The skill quotes the upgrade guide the binary prints, and names
+    /// every warning kind `check` can emit.
+    #[test]
+    fn skill_quotes_the_upgrade_guide() {
+        assert!(SKILL_CONTENT.contains(crate::upgrade_guide::GUIDE));
+        for advice in &crate::upgrade_guide::ADVICE {
+            assert!(
+                SKILL_CONTENT.contains(&format!("`{}`", advice.kind)),
+                "skill does not name warning kind {}",
+                advice.kind
+            );
+        }
+    }
 
     #[test]
     fn skill_content_contains_all_required_sections() {

@@ -180,18 +180,14 @@ fn cmd_spec_update(
         .into_iter()
         .filter(|(_, p)| p.get("id").and_then(|v| v.as_str()) == Some(spec))
         .collect();
-    let written_at = |id: &str| -> String {
-        store
-            .doc(id)
-            .ok()
-            .flatten()
-            .and_then(|doc| {
-                doc.get(wf::GENERATED_AT_PRED)
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string)
-            })
-            .unwrap_or_default()
-    };
+    // The head list carries short claim ids; timestamps are on the documents.
+    let mut written: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for (iri, doc) in store.live_docs(&wf::type_iri("spec"))? {
+        if let Some(at) = doc.get(wf::GENERATED_AT_PRED).and_then(|v| v.as_str()) {
+            written.insert(crate::store::short_claim_id(&iri), at.to_string());
+        }
+    }
+    let written_at = |id: &str| written.get(id).cloned().unwrap_or_default();
     heads.sort_by_key(|(id, _)| std::cmp::Reverse(written_at(id)));
     let prior_ids: Vec<String> = heads.iter().map(|(id, _)| id.clone()).collect();
     let (_, prior_props) = heads.into_iter().next().ok_or_else(|| {

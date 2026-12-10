@@ -10,6 +10,15 @@ its escape hatch. The on-disk claim format is unchanged, and the rules
 apply to new writes only: estates written by 3.0.0 stay readable, and
 `synthesist check` reports their leftovers as warnings.
 
+### Upgrading
+
+Nothing has to be migrated, and old history is never rejected. After
+upgrading, run `synthesist check`: each warning says whether it needs
+action and what to run. `synthesist check --help` lists every state an
+older estate can be in and the way out; the skill carries the same
+table under "Working on an estate written before these rules". When a
+command is refused, the error names the legal next step.
+
 ### Newly enforced
 
 - **Task status transitions.** Every writing task command now checks the
@@ -131,6 +140,12 @@ apply to new writes only: estates written by 3.0.0 stay readable, and
   <seconds>` and `task reset --owned-by <session>`.
 - `tree reopen <name>` reopens a closed tree. A closed tree accepts no
   new specs or tasks, and until now nothing could undo a close.
+- `task separate <tree/spec> <id>` gives each live head of one task id
+  its own id. Two writers who add a task to the same spec before seeing
+  each other's log both get the same id, and commands reached only one
+  of the two tasks. The oldest keeps the id; nothing is merged. `check`
+  reports these as `duplicate_head`. `tree reopen` and `task separate`
+  are recovery commands and stay available under every surface.
 - Duplicate live heads can be collapsed. `spec update` on a spec that
   was added more than once starts from the newest head, supersedes all
   of them, and reports `collapsed_heads`. An extra tree head is closed
@@ -145,7 +160,13 @@ apply to new writes only: estates written by 3.0.0 stay readable, and
 - `synthesist check` warnings for history the current rules would refuse:
   `illegal_transition`, `done_with_unmet_dependencies`, `dependency_cycle`,
   `orphan_tree`, `orphan_spec`, `duplicate_head`, `unstarted_session` and
-  `dangling_link`. They do not fail the check.
+  `dangling_link`. They do not fail the check. `abandoned_task` reports
+  in-progress tasks whose owning session is not open.
+- Every `check` warning carries `needs_action` and an `action` saying
+  what to do, and `check` prints a per-kind `summary`. `status` lists the
+  warnings that block work under `needs_attention`. `synthesist check
+  --help` and the skill print the same guide: each state an older estate
+  can be in, and the way out.
 
 ### Changed
 

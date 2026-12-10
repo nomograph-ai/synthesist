@@ -170,12 +170,21 @@ pub fn accepts(phase: Phase, top: &str, sub: &str) -> bool {
         Phase::Orient | Phase::Agree => false,
         Phase::Plan => !task(&["claim", "done", "block"]),
         Phase::Execute => {
-            !(task(&["add", "cancel", "update", "acceptance"]) || (top == "spec" && sub == "add"))
+            !(task(&["add", "cancel", "update", "acceptance", "separate"])
+                || (top == "spec" && sub == "add"))
         }
         // REFLECT can return straight to EXECUTE, so nothing that changes
         // the task plan is accepted here: that goes through REPLAN and
         // AGREE. Reset, block and wait only record what happened.
-        Phase::Reflect => !task(&["claim", "done", "update", "acceptance", "add", "cancel"]),
+        Phase::Reflect => !task(&[
+            "claim",
+            "done",
+            "update",
+            "acceptance",
+            "add",
+            "cancel",
+            "separate",
+        ]),
         Phase::Replan => !task(&["claim", "done"]),
         Phase::Report => matches!((top, sub), ("discovery", "add") | ("spec", "update")),
     }

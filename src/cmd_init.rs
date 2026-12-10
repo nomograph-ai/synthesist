@@ -77,14 +77,22 @@ pub fn cmd_status() -> Result<()> {
     let trees = live_tree_heads(&store)?;
     let ready = ready_tasks_all(&store)?;
     let sessions = live_sessions_with_phase(&store)?;
+    let needs_attention = crate::history_check::needs_attention(&store)?;
 
-    json_out(&json!({
+    let mut out = json!({
         "total_claims": total,
         "claim_counts": Value::Object(claim_counts),
         "trees": trees,
         "ready_tasks": ready,
         "sessions": sessions,
-    }))
+    });
+    // Present only when something blocks work, so a clean estate's
+    // status is unchanged.
+    if !needs_attention.is_empty() {
+        out["needs_attention"] = Value::Array(needs_attention);
+        out["guide"] = json!(crate::upgrade_guide::POINTER);
+    }
+    json_out(&out)
 }
 
 /// `synthesist check`: claim-level integrity.
@@ -125,12 +133,17 @@ pub fn cmd_check() -> Result<()> {
     let warnings = issues.iter().filter(|i| i["level"] == "warn").count();
     let passed = errors == 0;
 
-    json_out(&json!({
+    let mut out = json!({
         "errors": errors,
         "warnings": warnings,
         "issues": issues,
         "passed": passed,
-    }))?;
+    });
+    if warnings > 0 {
+        out["summary"] = crate::upgrade_guide::summary(&issues);
+        out["guide"] = json!(crate::upgrade_guide::POINTER);
+    }
+    json_out(&out)?;
 
     if !passed {
         std::process::exit(1);

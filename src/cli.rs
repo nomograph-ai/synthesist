@@ -66,7 +66,9 @@ pub enum Command {
     Init,
     /// Estate overview: trees, task counts, ready tasks, sessions, phase.
     Status,
-    /// Validate referential integrity across all tables.
+    /// Validate referential integrity, and report history the current
+    /// rules would refuse as warnings. Each warning carries an `action`.
+    #[command(after_long_help = crate::upgrade_guide::GUIDE)]
     Check,
     /// List prior claims superseded by more than one live successor
     /// (diamond conflicts). Read-only; needs no session.
@@ -472,6 +474,15 @@ pub enum TaskCmd {
         )]
         verify_timeout: u64,
     },
+    /// Give each live head of one task id its own id. Use when two
+    /// writers added a task under the same id: the oldest keeps the id
+    /// and every other head moves to a fresh one, unchanged otherwise.
+    Separate {
+        /// Path in tree/spec format.
+        tree_spec: String,
+        /// The task id that has several live heads.
+        task_id: String,
+    },
     /// Reset a task: in_progress, blocked or waiting -> pending, clearing
     /// the owner. With no task named, resets every in_progress task the
     /// calling session owns. `--owned-by` resets another session's
@@ -788,6 +799,8 @@ const REGISTRY: &[(&str, bool)] = &[
     ("tree list", true),
     ("tree show", true),
     ("tree close", true),
+    ("tree reopen", false),
+    ("task separate", false),
     // --- spec ---
     ("spec add", true),
     ("spec show", true),
@@ -849,10 +862,14 @@ const REGISTRY: &[(&str, bool)] = &[
 /// active manifest would otherwise exclude it.
 const ALWAYS_ALLOWED_TOP: &[&str] = &["surface", "version", "init", "skill"];
 
+/// Recovery commands: the only way out of a state an older estate can
+/// be in, so no surface may hide them.
+const ALWAYS_ALLOWED_KEYS: &[&str] = &["tree reopen", "task separate"];
+
 /// True when `key` is always permitted regardless of the active manifest.
 pub fn always_allowed(key: &str) -> bool {
     let top = key.split_whitespace().next().unwrap_or(key);
-    ALWAYS_ALLOWED_TOP.contains(&top)
+    ALWAYS_ALLOWED_TOP.contains(&top) || ALWAYS_ALLOWED_KEYS.contains(&key)
 }
 
 /// Map a parsed [`Command`] (including its subcommand) to its REGISTRY key.
@@ -892,6 +909,7 @@ pub fn command_key(cmd: &Command) -> Option<&'static str> {
             TaskCmd::Claim { .. } => "task claim",
             TaskCmd::Done { .. } => "task done",
             TaskCmd::Reset { .. } => "task reset",
+            TaskCmd::Separate { .. } => "task separate",
             TaskCmd::Block { .. } => "task block",
             TaskCmd::Wait { .. } => "task wait",
             TaskCmd::Cancel { .. } => "task cancel",

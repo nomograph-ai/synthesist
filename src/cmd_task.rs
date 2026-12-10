@@ -124,6 +124,10 @@ pub fn run(cmd: &TaskCmd, actor: &Actor<'_>) -> Result<()> {
             let (tree, spec) = parse_tree_spec(tree_spec)?;
             cmd_task_done(&tree, &spec, task_id, *skip_verify, *verify_timeout, actor)
         }
+        TaskCmd::Separate { tree_spec, task_id } => {
+            let (tree, spec) = parse_tree_spec(tree_spec)?;
+            crate::task_separate::cmd_task_separate(&tree, &spec, task_id, actor)
+        }
         TaskCmd::Reset {
             tree_spec,
             task_id,

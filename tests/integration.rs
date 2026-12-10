@@ -3034,15 +3034,13 @@ fn test_duplicate_heads_can_be_collapsed() {
         "{spec_warning}"
     );
 
-    // The spec: one update leaves one head.
-    let out = ok_json(
-        &tmp,
-        &["spec", "update", "k/s", "--goal", "the goal we keep"],
-    );
+    // The spec: one update leaves one head, built on the newest one
+    // (theirs, written after ours).
+    let out = ok_json(&tmp, &["spec", "update", "k/s", "--constraints", "kept"]);
     assert_eq!(out["collapsed_heads"], 2);
     assert_eq!(
         read_json(&tmp, &["spec", "show", "k/s"])["goal"],
-        "the goal we keep"
+        "their goal"
     );
     assert_eq!(
         read_json(&tmp, &["spec", "list", "k"])["specs"]
@@ -3106,4 +3104,288 @@ fn test_abandoned_session_can_be_released_and_closed_by_anyone() {
     let (ok, err) = as_other(&["session", "close", "s1"]);
     assert!(ok, "{err}");
     assert_eq!(show(&tmp, "t1")["status"], "pending");
+}
+
+// -----------------------------------------------------------------------------
+// An upgrading agent is told what to do (enforcement t24)
+// -----------------------------------------------------------------------------
+
+/// Run a command on `dir` as another user's session `mine`.
+fn upgrader(dir: &TempDir, args: &[&str]) -> (bool, String, String) {
+    let out = synth(dir)
+        .env("USER", "upgrader")
+        .args(["--session", "mine"])
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+fn upgrader_ok(dir: &TempDir, args: &[&str]) -> serde_json::Value {
+    let (ok, out, err) = upgrader(dir, args);
+    assert!(ok, "{args:?}: {err}");
+    serde_json::from_str(&out).unwrap()
+}
+
+/// Every warning `check` prints on the 3.0.0 estate says what to do,
+/// and the output points at the guide.
+#[test]
+fn test_check_warnings_carry_an_action() {
+    let tmp = legacy_estate();
+    let check = read_json(&tmp, &["check"]);
+    assert_eq!(check["passed"], true);
+    let warnings: Vec<&serde_json::Value> = check["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["level"] == "warn")
+        .collect();
+    assert!(!warnings.is_empty());
+    for warning in &warnings {
+        assert!(warning["action"].is_string(), "{warning}");
+        assert!(warning["needs_action"].is_boolean(), "{warning}");
+    }
+    let summary = check["summary"].as_array().unwrap();
+    let total: u64 = summary
+        .iter()
+        .map(|row| row["count"].as_u64().unwrap())
+        .sum();
+    assert_eq!(total as usize, warnings.len());
+    // Kinds that block work come first.
+    let flags: Vec<bool> = summary
+        .iter()
+        .map(|row| row["needs_action"].as_bool().unwrap())
+        .collect();
+    let mut sorted = flags.clone();
+    sorted.sort_by(|a, b| b.cmp(a));
+    assert_eq!(flags, sorted);
+    assert!(
+        check["guide"]
+            .as_str()
+            .unwrap()
+            .contains("synthesist check --help")
+    );
+
+    // `status` lists only what blocks work.
+    let status = read_json(&tmp, &["status"]);
+    let attention = status["needs_attention"].as_array().unwrap();
+    assert!(!attention.is_empty());
+    assert!(attention.iter().all(|i| i["needs_action"] == true));
+
+    // A clean estate's status and check carry none of it.
+    let clean = estate_in_plan();
+    assert!(
+        read_json(&clean, &["status"])
+            .get("needs_attention")
+            .is_none()
+    );
+    assert!(read_json(&clean, &["check"]).get("summary").is_none());
+}
+
+/// The guide is printed by the binary and quoted by the skill.
+#[test]
+fn test_upgrade_guide_is_in_help_and_skill() {
+    let tmp = tempfile::tempdir().unwrap();
+    let text = |args: &[&str]| {
+        let out = synth(&tmp).args(args).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let help = text(&["check", "--help"]);
+    let skill = text(&["skill"]);
+    for line in [
+        "Nothing has to be migrated.",
+        "| A closed tree still needs work | `synthesist tree reopen <name>`. |",
+        "| A waiting or blocked task that is in fact finished | `task reset`, `task claim`, `task done`. |",
+    ] {
+        assert!(help.contains(line), "check --help lacks: {line}");
+        assert!(skill.contains(line), "skill lacks: {line}");
+    }
+    assert!(skill.contains("### Working on an estate written before these rules"));
+}
+
+/// A new user arrives at the 3.0.0 estate and gets everything moving
+/// using only the exits the guide documents. Afterwards nothing in
+/// `check` needs action.
+#[test]
+fn test_legacy_estate_is_worked_using_documented_exits() {
+    let tmp = legacy_estate();
+
+    // An unstarted session is refused with the command to run.
+    let (ok, _, err) = upgrader(&tmp, &["phase", "set", "plan"]);
+    assert!(!ok);
+    assert!(err.contains("`synthesist session start mine`"), "{err}");
+    let started = synth(&tmp)
+        .env("USER", "upgrader")
+        .args(["session", "start", "mine"])
+        .output()
+        .unwrap();
+    assert!(started.status.success());
+
+    // Straight to EXECUTE is refused with the path; walk it as far as PLAN.
+    let (ok, _, err) = upgrader(&tmp, &["phase", "set", "execute"]);
+    assert!(!ok);
+    assert!(
+        err.contains("Legal path: orient -> plan -> agree -> execute"),
+        "{err}"
+    );
+    upgrader_ok(&tmp, &["phase", "set", "plan"]);
+
+    // Claims under a tree and a spec that were never created.
+    let (ok, _, err) = upgrader(&tmp, &["task", "add", "ghost/none", "more"]);
+    assert!(!ok);
+    assert!(
+        err.contains("`synthesist tree add ghost --description <text>`"),
+        "{err}"
+    );
+    upgrader_ok(
+        &tmp,
+        &["tree", "add", "ghost", "--description", "found by check"],
+    );
+    upgrader_ok(&tmp, &["spec", "add", "ghost/none", "--goal", "g"]);
+    upgrader_ok(&tmp, &["spec", "add", "k/nospec", "--goal", "g"]);
+    upgrader_ok(&tmp, &["task", "add", "ghost/none", "more"]);
+
+    upgrader_ok(&tmp, &["phase", "set", "agree"]);
+    upgrader_ok(&tmp, &["phase", "set", "execute"]);
+
+    // t6 was left in progress by the old session, which is still open.
+    let (ok, _, err) = upgrader(&tmp, &["task", "done", "k/s", "t6"]);
+    assert!(!ok);
+    assert!(
+        err.contains("already owned by s1") && err.contains("is still open and last wrote on"),
+        "{err}"
+    );
+    // The human says it is abandoned: release its work, then close it.
+    let (ok, _, err) = upgrader(&tmp, &["session", "close", "s1"]);
+    assert!(!ok);
+    assert!(
+        err.contains("`synthesist --force task reset --owned-by s1`"),
+        "{err}"
+    );
+    upgrader_ok(&tmp, &["--force", "task", "reset", "--owned-by", "s1"]);
+    upgrader_ok(&tmp, &["session", "close", "s1"]);
+    upgrader_ok(&tmp, &["task", "claim", "k/s", "t6"]);
+    upgrader_ok(&tmp, &["task", "done", "k/s", "t6"]);
+
+    // t4 is an ordinary pending task; t3, done before it, stays done.
+    upgrader_ok(&tmp, &["task", "claim", "k/s", "t4"]);
+    upgrader_ok(&tmp, &["task", "done", "k/s", "t4"]);
+
+    // Finished history stays final and says what to do instead.
+    let (ok, _, err) = upgrader(&tmp, &["task", "claim", "k/s", "t1"]);
+    assert!(!ok);
+    assert!(
+        err.contains("A done task is final; add a new task instead."),
+        "{err}"
+    );
+
+    let check = read_json(&tmp, &["check"]);
+    assert_eq!(check["passed"], true);
+    let blocking: Vec<&serde_json::Value> = check["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["needs_action"] == true)
+        .collect();
+    assert!(blocking.is_empty(), "{blocking:?}");
+    assert!(
+        read_json(&tmp, &["status"])
+            .get("needs_attention")
+            .is_none()
+    );
+}
+
+/// Two writers each added `t1` to the same spec. `check` says so, the
+/// command it prints gives each task its own id, and both are then
+/// reachable.
+#[test]
+fn test_task_id_collision_is_separated() {
+    let tmp = estate_in_plan();
+    ok_json(&tmp, &["task", "add", "k/s", "mine"]);
+    let other = tempfile::tempdir().unwrap();
+    let theirs = |args: &[&str]| {
+        synth(&other)
+            .env("USER", "someone-else")
+            .args(["--session", "theirs", "--force"])
+            .args(args)
+            .assert()
+            .success();
+    };
+    synth(&other).args(["init"]).assert().success();
+    synth(&other)
+        .env("USER", "someone-else")
+        .args(["session", "start", "theirs"])
+        .assert()
+        .success();
+    theirs(&["tree", "add", "elsewhere", "--description", "d"]);
+    theirs(&["tree", "add", "k", "--description", "d"]);
+    theirs(&["spec", "add", "k/s", "--goal", "g"]);
+    theirs(&["task", "add", "k/s", "theirs", "--gate", "human"]);
+    // Only their session and their task reach us; the tree and spec
+    // heads are collapsed first so this test is about the task alone.
+    for entry in std::fs::read_dir(other.path().join("claims")).unwrap() {
+        let entry = entry.unwrap();
+        if entry.path().join("log.jsonl").is_file() {
+            let target = tmp.path().join("claims").join(entry.file_name());
+            std::fs::create_dir_all(&target).unwrap();
+            std::fs::copy(entry.path().join("log.jsonl"), target.join("log.jsonl")).unwrap();
+        }
+    }
+    let _ = std::fs::remove_file(tmp.path().join("claims/_view.gamma"));
+
+    let warnings = warnings_of(&tmp, "duplicate_head");
+    let task_warning = warnings
+        .iter()
+        .find(|m| m.starts_with("task k/s/t1 has 2 live heads"))
+        .unwrap_or_else(|| panic!("{warnings:?}"));
+    assert!(
+        task_warning.contains("`synthesist task separate k/s t1`"),
+        "{task_warning}"
+    );
+
+    // It changes the plan, so EXECUTE refuses it and points at REPLAN.
+    plan_to_execute(&tmp);
+    let err = err_text(&tmp, &["task", "separate", "k/s", "t1"]);
+    assert!(
+        err.contains("Path from here: execute -> reflect -> replan."),
+        "{err}"
+    );
+    ok_json(&tmp, &["phase", "set", "reflect"]);
+    ok_json(&tmp, &["phase", "set", "replan"]);
+
+    assert_eq!(follow_directions(&tmp, "s1", task_warning), 1);
+    let tasks = read_json(&tmp, &["task", "list", "k/s"]);
+    let mut seen: Vec<(String, String)> = tasks["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            (
+                t["id"].as_str().unwrap().to_string(),
+                t["summary"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        vec![("t1".into(), "mine".into()), ("t2".into(), "theirs".into())]
+    );
+    // The moved task kept its properties.
+    assert_eq!(show(&tmp, "t2")["gate"], "human");
+
+    let after = warnings_of(&tmp, "duplicate_head");
+    assert!(!after.iter().any(|m| m.starts_with("task ")), "{after:?}");
+    // The renumbering is not reported as an illegal step.
+    assert!(warnings_of(&tmp, "illegal_transition").is_empty());
+
+    let err = err_text(&tmp, &["task", "separate", "k/s", "t1"]);
+    assert!(
+        err.contains("has one live head") && err.contains("nothing to do"),
+        "{err}"
+    );
 }
