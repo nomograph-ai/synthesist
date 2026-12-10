@@ -99,7 +99,7 @@ pub fn project_records(
     let (nodes, edges) = project::project(&graph, &sel, opts, matched.as_ref());
     Document {
         schema: model::SCHEMA,
-        generated_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        generated_at: generated_now(),
         synthesist_version: env!("CARGO_PKG_VERSION"),
         estate,
         filters,
@@ -163,6 +163,14 @@ fn counts(nodes: &[Node], edges: &[model::Edge]) -> Counts {
         edges_by_kind,
         anomalies: a,
     }
+}
+
+/// The current UTC time to the second, e.g. `2026-12-09T05:53:57Z`.
+fn generated_now() -> String {
+    let fmt = time::macros::format_description!("[year]-[month]-[day]T[hour]:[minute]:[second]Z");
+    time::OffsetDateTime::now_utc()
+        .format(fmt)
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

@@ -343,8 +343,9 @@ fn meta_of(doc: &Value) -> Meta {
 /// fractional seconds handled), then as strings; two unparsed values
 /// compare as strings. Callers break the remaining tie on claim id.
 fn cmp_generated(a: &str, b: &str) -> std::cmp::Ordering {
-    use chrono::DateTime;
-    let key = |s: &str| DateTime::parse_from_rfc3339(s).ok();
+    use time::OffsetDateTime;
+    use time::format_description::well_known::Rfc3339;
+    let key = |s: &str| OffsetDateTime::parse(s, &Rfc3339).ok();
     match (key(a), key(b)) {
         (Some(x), Some(y)) => x.cmp(&y).then_with(|| a.cmp(b)),
         (None, Some(_)) => std::cmp::Ordering::Less,
