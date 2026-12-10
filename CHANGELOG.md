@@ -1,5 +1,53 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- `synthesist graph`: read-only projection of the whole estate as one
+  JSON document (`synthesist.graph/1`) for visual renderers and agents.
+  Nodes for trees, specs and tasks (discoveries with
+  `--include discoveries`) carry status, readiness, gating, blockers and
+  full-task-set rollups; edges cover `contains`, `depends_on`
+  (prerequisite -> dependent), `superseded_by` and `blocked_by`. Filters
+  (`--tree`, `--spec`, `--task-status`, `--spec-status`, `--ready`,
+  `--gated`) keep one-hop neighbours as ghosts (`--no-ghosts` drops
+  them); `--search` highlights or filters by case-insensitive
+  substring. Dirty data is surfaced, not hidden: duplicate live heads
+  (`conflict` / `duplicate`), implicit specs and trees, dangling
+  dependencies, dependency cycles and unparseable log lines. Reads the
+  logs directly: no session, no phase gate, no gamma index, no writes.
+  Registered as a non-baseline surface key (added to `sparql-exposed`
+  and `overlay-first-class`).
+
+  `--output FILE` (`-o`) writes any format to a file and prints a JSON
+  receipt; `--open` then opens it with the default application. The
+  page is static by design: there is no server.
+
+  Renderers: `--format html` writes one self-contained offline page
+  (no network requests, restrictive Content-Security-Policy, document
+  inlined as escaped JSON; implies `--detail`) with an Overview of spec
+  cards and status roll-up bars that expand into each spec's task DAG,
+  and a left-to-right Layered DAG; search with highlight and
+  hide-non-matches (findings counted separately), task- and
+  spec-status filters, a detail panel, dark mode, and status shown by
+  glyph and border style as well as colour. `--format dot` emits a
+  Graphviz `digraph` (cluster per tree and spec) and `--format mermaid`
+  a `flowchart LR`, refusing selections over 100 task nodes. Page
+  assets live in `assets/graph/` and are embedded at build time.
+
+  Filters AND: `--search-mode filter` only narrows what the other
+  filters kept, and requires `--search`. An explicit `--tree` /
+  `--spec` includes a closed tree. The same claim `@id` read twice is
+  one claim, not a conflict; duplicate live heads compare
+  `prov:generatedAtTime` as instants. A log that cannot be opened or
+  read is counted in `estate.unreadable_logs` and the other logs are
+  still read.
+
+  `graph` never creates anything: with no estate it fails with a
+  prescriptive error, and the pre-dispatch surface lookup uses a
+  non-creating estate lookup for `graph` only (every other command
+  keeps the existing lookup and its behaviour).
+
 ## [3.0.1] - 2026-12-09
 
 Security and dependency maintenance. No CLI changes and no change to
