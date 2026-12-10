@@ -29,9 +29,17 @@ fn synth_session(dir: &TempDir, session: &str) -> Command {
 fn discovery_add_then_list_returns_the_finding() {
     let dir = TempDir::new().unwrap();
     synth(&dir).arg("init").assert().success();
+    synth(&dir)
+        .args(["session", "start", "m3"])
+        .assert()
+        .success();
 
     synth_session(&dir, "m3")
         .args(["tree", "add", "demo", "--description", "M3 demo tree"])
+        .assert()
+        .success();
+    synth_session(&dir, "m3")
+        .args(["spec", "add", "demo/wave4", "--goal", "port wave 4"])
         .assert()
         .success();
 
@@ -73,6 +81,10 @@ fn discovery_add_then_list_returns_the_finding() {
 fn discovery_add_rejects_empty_finding() {
     let dir = TempDir::new().unwrap();
     synth(&dir).arg("init").assert().success();
+    synth(&dir)
+        .args(["session", "start", "m3"])
+        .assert()
+        .success();
 
     synth_session(&dir, "m3")
         .args(["tree", "add", "demo"])

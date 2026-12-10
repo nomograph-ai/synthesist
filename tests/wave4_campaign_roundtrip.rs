@@ -28,9 +28,19 @@ fn synth_session(dir: &TempDir, session: &str) -> Command {
 fn campaign_add_both_kinds_then_list() {
     let dir = TempDir::new().unwrap();
     synth(&dir).arg("init").assert().success();
+    synth(&dir)
+        .args(["session", "start", "m3"])
+        .assert()
+        .success();
 
     synth_session(&dir, "m3")
         .args(["tree", "add", "campaigns"])
+        .assert()
+        .success();
+    // An active campaign entry must name an existing spec; a backlog
+    // entry (below) may name one that is still to be written.
+    synth_session(&dir, "m3")
+        .args(["spec", "add", "campaigns/active-one", "--goal", "g"])
         .assert()
         .success();
 
@@ -48,6 +58,12 @@ fn campaign_add_both_kinds_then_list() {
         .success()
         .stdout(predicate::str::contains("active-one"))
         .stdout(predicate::str::contains("active"));
+
+    // A blocker must name a spec or campaign entry that exists.
+    synth_session(&dir, "m3")
+        .args(["spec", "add", "campaigns/other", "--goal", "g"])
+        .assert()
+        .success();
 
     // Backlog campaign with a title + blocked_by deps.
     synth_session(&dir, "m3")

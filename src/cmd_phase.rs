@@ -5,7 +5,7 @@
 //! gamma index helpers (no SPARQL).
 
 use crate::claim_type::ClaimType;
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -101,26 +101,14 @@ fn cmd_phase_set(name: &str, session: &Option<String>, force: bool) -> Result<()
     let session_id = resolve_session(session.as_deref())?;
     let mut store = SynthStore::discover_for(session)?;
 
+    // A session that has never set a phase is in ORIENT, so its first
+    // transition is validated like any other.
     let prior = current_phase_claim(&store, &session_id)?;
-    if let Some((_, current_str)) = prior.as_ref()
-        && let Some(current) = Phase::from_str(current_str)
-        && !force
-        && !current.can_transition_to(target)
-    {
-        let valid: Vec<&str> = current
-            .valid_transitions()
-            .iter()
-            .map(|p| p.as_str())
-            .collect();
-        bail!(
-            "invalid phase transition: {current_str} -> {name} (valid: {})",
-            if valid.is_empty() {
-                "none".to_string()
-            } else {
-                valid.join(", ")
-            }
-        );
-    }
+    let current = prior
+        .as_ref()
+        .and_then(|(_, name)| Phase::from_str(name))
+        .unwrap_or(Phase::Orient);
+    crate::phase_rules::check_transition(current, target, force)?;
 
     let props = json!({
         "session_id": session_id,
@@ -139,8 +127,9 @@ fn cmd_phase_show(session: Option<&str>) -> Result<()> {
 }
 
 /// Per-phase write gate. Returns Err with a phase-violation message
-/// when the (top_cmd, sub_cmd) tuple is forbidden in the session's
-/// current phase. `force=true` short-circuits the check.
+/// when the (top_cmd, sub_cmd) tuple is refused in the session's
+/// current phase (see `crate::phase_rules`). `force=true` short-circuits
+/// the check.
 pub fn check_phase(
     store: &SynthStore,
     session: Option<&str>,
@@ -157,55 +146,9 @@ pub fn check_phase(
     })?;
 
     let phase = current_phase_name(store, session_id)?
-        .unwrap_or_else(|| Phase::Orient.as_str().to_string());
-
-    let violation = match phase.as_str() {
-        "orient" => Some("no writes allowed in ORIENT phase"),
-        "plan" => {
-            if top_cmd == "task" && matches!(sub_cmd, "claim" | "done" | "block") {
-                Some("cannot claim/complete tasks in PLAN phase")
-            } else {
-                None
-            }
-        }
-        "agree" => Some(
-            "no writes allowed in AGREE phase -- present plan and wait for human approval. \
-             The agree-time plan snapshot must be pinned while still in PLAN \
-             (`synthesist spec update --agree-snapshot ...`) before running `phase set agree`; \
-             AGREE forbids writes, so it cannot be pinned afterward. Use `--force` to override \
-             this gate.",
-        ),
-        "execute" => {
-            if top_cmd == "task" && matches!(sub_cmd, "add" | "cancel") {
-                Some("cannot add/cancel tasks in EXECUTE phase -- transition to REPLAN")
-            } else if top_cmd == "spec" && sub_cmd == "add" {
-                Some("cannot add specs in EXECUTE phase -- transition to REPLAN")
-            } else {
-                None
-            }
-        }
-        "reflect" => {
-            if top_cmd == "task" && sub_cmd == "claim" {
-                Some("cannot claim tasks in REFLECT phase")
-            } else {
-                None
-            }
-        }
-        "replan" => {
-            if top_cmd == "task" && sub_cmd == "claim" {
-                Some("cannot claim tasks in REPLAN phase")
-            } else {
-                None
-            }
-        }
-        "report" => Some("no writes allowed in REPORT phase"),
-        _ => None,
-    };
-
-    if let Some(msg) = violation {
-        bail!("phase violation ({phase}): {msg}");
-    }
-    Ok(())
+        .and_then(|name| Phase::from_str(&name))
+        .unwrap_or(Phase::Orient);
+    crate::phase_rules::check_write(phase, top_cmd, sub_cmd)
 }
 
 /// Return the current phase name for `session_id`.

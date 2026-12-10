@@ -94,6 +94,7 @@ fn cmd_add(
     }
 
     let mut store = SynthStore::discover_for(session)?;
+    crate::parents::require_spec(&store, tree, spec)?;
     store.append(
         crate::claim_type::ClaimType::Discovery,
         Value::Object(props),

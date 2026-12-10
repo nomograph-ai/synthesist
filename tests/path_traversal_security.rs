@@ -152,6 +152,10 @@ fn import_with_malicious_attribution_is_neutralized_in_tree() {
     synth(&tmp).args(["init"]).assert().success();
     // Import writes claims, so the session needs a write-permitting phase.
     synth(&tmp)
+        .args(["session", "start", "imp"])
+        .assert()
+        .success();
+    synth(&tmp)
         .args(["--session", "imp", "phase", "set", "plan"])
         .assert()
         .success();
@@ -207,6 +211,10 @@ fn import_with_malicious_attribution_is_neutralized_in_tree() {
 fn import_with_valid_attribution_still_imported() {
     let tmp = tempfile::tempdir().unwrap();
     synth(&tmp).args(["init"]).assert().success();
+    synth(&tmp)
+        .args(["session", "start", "imp"])
+        .assert()
+        .success();
     synth(&tmp)
         .args(["--session", "imp", "phase", "set", "plan"])
         .assert()

@@ -32,6 +32,8 @@ enum Card {
 enum Constraint {
     /// sh:datatype xsd:string
     XsdString,
+    /// sh:datatype xsd:boolean
+    XsdBoolean,
     /// sh:in ( ... ) with enum values
     Enum(&'static [&'static str]),
     /// sh:nodeKind sh:Literal (used for multi-valued string arrays)
@@ -61,6 +63,13 @@ impl PropShape {
             path,
             card: Card::Optional,
             constraint: Constraint::XsdString,
+        }
+    }
+    fn opt_bool(path: &'static str) -> Self {
+        Self {
+            path,
+            card: Card::Optional,
+            constraint: Constraint::XsdBoolean,
         }
     }
     fn req_enum(path: &'static str, values: &'static [&'static str]) -> Self {
@@ -151,6 +160,8 @@ fn shapes() -> Vec<NodeShape> {
                 PropShape::opt_enum("gate", task::GATES),
                 PropShape::opt_str("description"),
                 PropShape::opt_str("owner"),
+                PropShape::opt_str("gate_approved_by"),
+                PropShape::opt_bool("verify_skipped"),
                 PropShape::many_literal("depends_on"),
                 PropShape::many_literal("files"),
             ],
@@ -243,6 +254,9 @@ fn emit_prop(prop: &PropShape) -> String {
     match &prop.constraint {
         Constraint::XsdString => {
             lines.push("        sh:datatype xsd:string ;".to_string());
+        }
+        Constraint::XsdBoolean => {
+            lines.push("        sh:datatype xsd:boolean ;".to_string());
         }
         Constraint::Enum(values) => {
             let items: Vec<String> = values.iter().map(|v| format!("\"{}\"", v)).collect();

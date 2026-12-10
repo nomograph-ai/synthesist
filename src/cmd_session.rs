@@ -61,6 +61,7 @@ fn cmd_session_start(
     }
 
     let mut store = SynthStore::discover()?.with_asserter(session_asserter.clone());
+    crate::session_rules::require_not_open(&store, &session_asserter, id)?;
     store
         .append(ClaimType::Session, Value::Object(props), None)
         .map_err(|e| anyhow!("session start failed: {e}"))?;
@@ -99,7 +100,9 @@ fn cmd_session_list() -> Result<()> {
             "tree": opt("tree"),
             "spec": opt("spec"),
             "summary": opt("summary"),
-            "asserter_base": format!("{}:{}", asserter_base(), id),
+            // The asserter that started this session, which is not
+            // necessarily the caller's.
+            "asserter_base": crate::session_rules::asserter_of(&doc),
             "start_id": short_claim_id(&opener),
         }));
     }
@@ -292,6 +295,8 @@ fn cmd_session_close(id: &str, start_id: Option<&str>, session: &Option<String>)
             candidates.first().unwrap()
         }
     };
+
+    crate::session_rules::require_no_open_work(&store, id)?;
 
     let prior_id = short_claim_id(&chosen.iri);
     let mut props = serde_json::Map::new();

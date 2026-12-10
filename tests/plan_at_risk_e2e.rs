@@ -13,8 +13,10 @@
 //!   4. phase agree + spec update --agree-snapshot <three IRIs>
 //!   5. phase execute + task claim t1 (writes a superseder Task claim
 //!      whose `synthesist:supersedes` points at t1's original IRI)
-//!   6. overlay run plan-at-risk
-//!   7. Assert the overlay reports at least one hit referencing the
+//!   6. overlay run plan-at-risk: no hit, because claiming a task is
+//!      progress on the agreed plan, not a change to it
+//!   7. change t1's summary, run the overlay again
+//!   8. Assert the overlay reports exactly one hit referencing the
 //!      spec, with detail.old_claim pointing at the t1 IRI.
 
 use std::fs;
@@ -167,6 +169,37 @@ fn plan_at_risk_fires_end_to_end_through_cli() {
         .assert()
         .success();
 
+    // 10a. Claiming a pinned task supersedes its claim but leaves the
+    //      plan as agreed: the overlay must stay quiet.
+    let quiet = synth(&tmp)
+        .args(["overlay", "run", "plan-at-risk"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let quiet: serde_json::Value = serde_json::from_slice(&quiet).unwrap();
+    assert_eq!(
+        quiet["hits"].as_array().map(|h| h.len()),
+        Some(0),
+        "claiming a task must not put the plan at risk: {quiet}"
+    );
+
+    // 10b. Change what t1 is. Editing the plan is refused in EXECUTE;
+    //      --force stands in for the REPLAN detour.
+    synth_s(&tmp, session)
+        .args([
+            "--force",
+            "task",
+            "update",
+            "alpha/release-v3",
+            "t1",
+            "--summary",
+            "Do something else",
+        ])
+        .assert()
+        .success();
+
     // 11. Run the plan-at-risk overlay.
     let out = synth(&tmp)
         .args(["overlay", "run", "plan-at-risk"])
@@ -179,16 +212,17 @@ fn plan_at_risk_fires_end_to_end_through_cli() {
     let result: serde_json::Value =
         serde_json::from_str(&out_str).expect("overlay output must be valid JSON");
 
-    // 12. Assert at least one hit references our spec and that
-    //     detail.old_claim points at the t1 IRI we superseded.
+    // 12. Assert exactly one hit references our spec and that
+    //     detail.old_claim points at the pinned t1 IRI.
     let hits = result["hits"]
         .as_array()
         .or_else(|| result.as_array())
         .expect("overlay output must surface a 'hits' array (or be one)");
 
-    assert!(
-        !hits.is_empty(),
-        "expected at least one plan-at-risk hit, got empty result: {result}"
+    assert_eq!(
+        hits.len(),
+        1,
+        "expected exactly one plan-at-risk hit, got: {result}"
     );
 
     // The overlay emits expanded IRIs (the SPARQL prefix expanded
