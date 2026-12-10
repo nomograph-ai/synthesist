@@ -118,12 +118,51 @@ pub fn failure_report(path: &str, outcomes: &[Outcome], timeout: Duration) -> St
             msg.push_str(&format!("      | {line}\n"));
         }
     }
+    if outcomes
+        .iter()
+        .any(|o| matches!(o.verdict, Verdict::Failed(Some(127))))
+    {
+        msg.push_str(
+            "Status 127 means the shell found no such command: the criterion may be a \
+             description, not a command. Replace it in PLAN or REPLAN with \
+             `synthesist task acceptance <tree/spec> <id> --clear`, then add real commands.\n",
+        );
+    }
     msg.push_str(
         "`task done` is accepted only when every verify command exits 0. Fix the failures \
          and run it again, raise the limit with --verify-timeout <seconds>, or pass \
          --skip-verify to complete the task with the skip recorded on it.",
     );
     msg
+}
+
+/// Whether `verify_cmd` starts with something `sh` could run here: a
+/// shell builtin or keyword, a path, or a program on `PATH`. Leading
+/// `NAME=value` assignments are skipped. A `false` means `task done`
+/// would fail with "command not found" on this machine, which is what
+/// a criterion written as a description does.
+pub fn starts_with_a_command(verify_cmd: &str) -> bool {
+    const SHELL_WORDS: [&str; 24] = [
+        "!", "(", "{", "[", "[[", ".", ":", "cd", "command", "echo", "eval", "exec", "exit",
+        "export", "false", "for", "if", "printf", "set", "source", "test", "true", "type", "while",
+    ];
+    let is_assignment = |word: &str| {
+        word.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    };
+    let Some(word) = verify_cmd
+        .split_whitespace()
+        .find(|word| !is_assignment(word))
+    else {
+        return false;
+    };
+    let word = word.trim_start_matches('(');
+    if word.is_empty() || SHELL_WORDS.contains(&word) || word.contains('/') {
+        return true;
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(word).is_file()))
 }
 
 fn run_one(verify_cmd: &str, timeout: Duration, index: usize) -> Result<(Verdict, String)> {

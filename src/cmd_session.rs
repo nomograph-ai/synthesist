@@ -100,7 +100,9 @@ fn cmd_session_list() -> Result<()> {
             "tree": opt("tree"),
             "spec": opt("spec"),
             "summary": opt("summary"),
-            "asserter_base": format!("{}:{}", asserter_base(), id),
+            // The asserter that started this session, which is not
+            // necessarily the caller's.
+            "asserter_base": crate::session_rules::asserter_of(&doc),
             "start_id": short_claim_id(&opener),
         }));
     }

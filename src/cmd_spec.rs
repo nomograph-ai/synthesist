@@ -159,18 +159,12 @@ fn cmd_spec_update(
     agree_snapshot: Option<&[String]>,
     session: &Option<String>,
 ) -> Result<()> {
-    if goal.is_none()
+    let no_fields = goal.is_none()
         && constraints.is_none()
         && decisions.is_none()
         && status.is_none()
         && outcome.is_none()
-        && agree_snapshot.is_none()
-    {
-        bail!(
-            "no fields to update; pass at least one of: \
-             --goal, --constraints, --decisions, --status, --outcome, --agree-snapshot"
-        );
-    }
+        && agree_snapshot.is_none();
 
     let mut store = SynthStore::discover_for(session)?;
     // A spec added more than once has several live heads. The update
@@ -190,6 +184,14 @@ fn cmd_spec_update(
     let written_at = |id: &str| written.get(id).cloned().unwrap_or_default();
     heads.sort_by_key(|(id, _)| std::cmp::Reverse(written_at(id)));
     let prior_ids: Vec<String> = heads.iter().map(|(id, _)| id.clone()).collect();
+    // With no fields the only thing an update can do is collapse
+    // duplicate heads; on a spec with one head that is nothing.
+    if no_fields && prior_ids.len() == 1 {
+        bail!(
+            "no fields to update; pass at least one of: \
+             --goal, --constraints, --decisions, --status, --outcome, --agree-snapshot"
+        );
+    }
     let (_, prior_props) = heads.into_iter().next().ok_or_else(|| {
         anyhow!(
             "spec not found: {tree}/{spec}. \

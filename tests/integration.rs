@@ -2007,7 +2007,11 @@ fn test_new_writes_on_legacy_estate_follow_current_status() {
     // The fixture's session s1 belongs to its own writer; this writer
     // starts its own before it may write.
     let err = err_text(&tmp, &["--force", "task", "claim", "k/s", "t4"]);
-    assert!(err.contains("session s1 was never started"), "{err}");
+    assert!(
+        err.contains("session s1 was started by legacy, not by you (")
+            && err.contains("Start your own with `synthesist session start s1`"),
+        "{err}"
+    );
     synth(&tmp)
         .args(["session", "start", "s1"])
         .assert()
@@ -2451,7 +2455,8 @@ fn test_session_start_refuses_an_open_id() {
         .unwrap();
     assert!(!out.status.success());
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("session s1 was never started"),
+        String::from_utf8_lossy(&out.stderr)
+            .contains("someone-else, not by you (third-user); `tree add` is accepted only"),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
@@ -3030,14 +3035,21 @@ fn test_duplicate_heads_can_be_collapsed() {
     let tree_warning = before.iter().find(|m| m.starts_with("tree k ")).unwrap();
     let spec_warning = before.iter().find(|m| m.starts_with("spec k/s ")).unwrap();
     assert!(
-        spec_warning.contains("any `synthesist spec update k/s ...` collapses them"),
+        spec_warning.contains("collapse them with `synthesist spec update k/s`"),
         "{spec_warning}"
     );
 
-    // The spec: one update leaves one head, built on the newest one
-    // (theirs, written after ours).
-    let out = ok_json(&tmp, &["spec", "update", "k/s", "--constraints", "kept"]);
-    assert_eq!(out["collapsed_heads"], 2);
+    // The spec: the printed command, which names no field, leaves one
+    // head built on the newest one (theirs, written after ours).
+    assert_eq!(follow_directions(&tmp, "s1", spec_warning), 1);
+    assert!(
+        warnings_of(&tmp, "duplicate_head")
+            .iter()
+            .all(|m| !m.starts_with("spec ")),
+    );
+    // With one head and no field there is nothing to update.
+    let err = err_text(&tmp, &["spec", "update", "k/s"]);
+    assert!(err.contains("no fields to update"), "{err}");
     assert_eq!(
         read_json(&tmp, &["spec", "show", "k/s"])["goal"],
         "their goal"
@@ -3388,4 +3400,133 @@ fn test_task_id_collision_is_separated() {
         err.contains("has one live head") && err.contains("nothing to do"),
         "{err}"
     );
+}
+
+// -----------------------------------------------------------------------------
+// Findings of the backwards-compatibility test (enforcement t25)
+// -----------------------------------------------------------------------------
+
+/// Claiming a task that is already in progress says who holds it and
+/// what to do, for each of the three cases.
+#[test]
+fn test_claim_of_a_held_task_says_who_holds_it() {
+    let tmp = estate_with_task_in("in_progress");
+    enter(&tmp, "execute");
+    let err = err_text(&tmp, &["task", "claim", "k/s", "t1"]);
+    assert!(
+        err.contains("It is already yours; run `synthesist task done k/s t1`"),
+        "{err}"
+    );
+
+    synth(&tmp)
+        .args(["session", "start", "s2"])
+        .assert()
+        .success();
+    assert!(forced_as(&tmp, "s2", &["phase", "set", "agree"]).0);
+    assert!(run_as(&tmp, "s2", &["phase", "set", "execute"]).0);
+    let (_, _, err) = run_as(&tmp, "s2", &["task", "claim", "k/s", "t1"]);
+    assert!(
+        err.contains("It is held by session s1. Session s1 is still open")
+            && err.contains("run `synthesist --force task reset k/s t1`, then claim it"),
+        "{err}"
+    );
+}
+
+/// `task acceptance --clear` removes criteria so prose ones can be
+/// replaced, and a missing command is explained when `task done` fails.
+#[test]
+fn test_prose_acceptance_is_explained_and_can_be_cleared() {
+    let tmp = estate_in_plan();
+    ok_json(&tmp, &["task", "add", "k/s", "work"]);
+    ok_json(
+        &tmp,
+        &[
+            "task",
+            "acceptance",
+            "k/s",
+            "t1",
+            "--criterion",
+            "covered",
+            "--verify",
+            "zz-no-such-program-zz covers the new path",
+        ],
+    );
+    let warnings = warnings_of(&tmp, "acceptance_not_a_command");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains("`synthesist task show k/s t1`"),
+        "{}",
+        warnings[0]
+    );
+
+    plan_to_execute(&tmp);
+    ok_json(&tmp, &["task", "claim", "k/s", "t1"]);
+    let err = err_text(&tmp, &["task", "done", "k/s", "t1"]);
+    assert!(
+        err.contains("exited with status 127")
+            && err.contains("the criterion may be a description, not a command")
+            && err.contains("`synthesist task acceptance <tree/spec> <id> --clear`"),
+        "{err}"
+    );
+
+    // Clearing is a plan change: REPLAN, then agree again.
+    let err = err_text(&tmp, &["task", "acceptance", "k/s", "t1", "--clear"]);
+    assert!(
+        err.contains("Path from here: execute -> reflect -> replan."),
+        "{err}"
+    );
+    ok_json(&tmp, &["phase", "set", "reflect"]);
+    ok_json(&tmp, &["phase", "set", "replan"]);
+    let out = ok_json(&tmp, &["task", "acceptance", "k/s", "t1", "--clear"]);
+    assert_eq!(out["cleared"], 1);
+    assert!(show(&tmp, "t1").get("acceptance").is_none());
+    assert!(warnings_of(&tmp, "acceptance_not_a_command").is_empty());
+    let err = err_text(&tmp, &["task", "acceptance", "k/s", "t1", "--clear"]);
+    assert!(err.contains("has no acceptance criteria"), "{err}");
+
+    ok_json(&tmp, &["phase", "set", "agree"]);
+    ok_json(&tmp, &["phase", "set", "execute"]);
+    ok_json(&tmp, &["task", "done", "k/s", "t1"]);
+}
+
+/// `session list` shows who started each session, not the caller.
+#[test]
+fn test_session_list_shows_the_real_asserter() {
+    let tmp = estate_in_plan();
+    let out = synth(&tmp)
+        .env("USER", "someone-else")
+        .args(["session", "list"])
+        .output()
+        .unwrap();
+    let list: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let asserter = list["sessions"][0]["asserter_base"].as_str().unwrap();
+    assert!(asserter.ends_with(":s1"), "{asserter}");
+    assert!(!asserter.contains("someone-else"), "{asserter}");
+}
+
+/// An open task whose dependency was cancelled is reported, and the
+/// printed command makes it claimable.
+#[test]
+fn test_cancelled_dependency_is_reported_and_fixed_by_the_printed_command() {
+    let tmp = estate_in_plan();
+    ok_json(&tmp, &["task", "add", "k/s", "first"]);
+    ok_json(
+        &tmp,
+        &["task", "add", "k/s", "second", "--depends-on", "t1"],
+    );
+    ok_json(&tmp, &["task", "cancel", "k/s", "t1"]);
+    let warnings = warnings_of(&tmp, "cancelled_dependency");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let status = read_json(&tmp, &["status"]);
+    assert_eq!(status["needs_attention"][0]["kind"], "cancelled_dependency");
+
+    assert_eq!(
+        follow_directions(&tmp, "s1", &warnings[0]),
+        1,
+        "{}",
+        warnings[0]
+    );
+    assert!(warnings_of(&tmp, "cancelled_dependency").is_empty());
+    plan_to_execute(&tmp);
+    ok_json(&tmp, &["task", "claim", "k/s", "t2"]);
 }

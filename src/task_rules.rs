@@ -110,6 +110,37 @@ pub fn check_transition(path: &str, status: &str, action: TaskAction) -> Result<
     );
 }
 
+/// The refusal for `task claim` on a task that is already in progress.
+/// It says who holds the task, because what to do next depends on it.
+/// `owner_state` describes the owning session, as for `check_owner`.
+pub fn refuse_claim_of_held(
+    path: &str,
+    owner: Option<&str>,
+    actor: &Actor<'_>,
+    owner_state: impl FnOnce(&str) -> String,
+) -> anyhow::Error {
+    let (tree_spec, id) = path.rsplit_once('/').unwrap_or((path, ""));
+    let next = match owner.filter(|o| !o.is_empty()) {
+        Some(owner) if actor.session_id() == Some(owner) => format!(
+            "It is already yours; run `synthesist task done {tree_spec} {id}` when the work \
+             is finished."
+        ),
+        Some(owner) => format!(
+            "It is held by session {owner}. {} To take it over, run \
+             `synthesist --force task reset {tree_spec} {id}`, then claim it.",
+            owner_state(owner)
+        ),
+        None => format!(
+            "It has no owner (it was written by an older release): complete it with \
+             `synthesist task done {tree_spec} {id}`, or run \
+             `synthesist task reset {tree_spec} {id}` and claim it."
+        ),
+    };
+    anyhow::anyhow!(
+        "task {path} is in_progress; `task claim` is accepted only from: pending. {next}"
+    )
+}
+
 /// What to do instead, for a command the transition table refused: the
 /// commands that lead from `status` to one the command is accepted
 /// from. Derived from the table, so it cannot drift from it.
@@ -367,6 +398,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn claim_of_a_held_task_names_the_holder() {
+        let me = Some("me".to_string());
+        let closed = |id: &str| format!("Session {id} is closed, so it will not finish the task.");
+        let say = |owner| {
+            refuse_claim_of_held("k/s/t1", owner, &actor(&me, false), closed).to_string()
+        };
+        assert_eq!(
+            say(None),
+            "task k/s/t1 is in_progress; `task claim` is accepted only from: pending. It has \
+             no owner (it was written by an older release): complete it with `synthesist task \
+             done k/s t1`, or run `synthesist task reset k/s t1` and claim it."
+        );
+        assert!(say(Some("")).contains("It has no owner"));
+        assert!(say(Some("me")).ends_with(
+            "It is already yours; run `synthesist task done k/s t1` when the work is finished."
+        ));
+        assert!(say(Some("gone")).ends_with(
+            "It is held by session gone. Session gone is closed, so it will not finish the \
+             task. To take it over, run `synthesist --force task reset k/s t1`, then claim it."
+        ));
     }
 
     #[test]

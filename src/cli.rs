@@ -536,17 +536,22 @@ pub enum TaskCmd {
         tree_spec: String,
     },
     /// Add an acceptance criterion with a shell command to verify it.
+    /// `task done` runs every command with `sh -c`. `--clear` removes
+    /// all criteria from the task instead.
     Acceptance {
         /// Path in tree/spec format.
         tree_spec: String,
         /// Task ID.
         task_id: String,
         /// What must be true (e.g. "all tests pass").
-        #[arg(long)]
-        criterion: String,
+        #[arg(long, required_unless_present = "clear")]
+        criterion: Option<String>,
         /// Shell command to verify (e.g. "cargo test").
-        #[arg(long)]
-        verify: String,
+        #[arg(long, required_unless_present = "clear")]
+        verify: Option<String>,
+        /// Remove every criterion from the task.
+        #[arg(long, conflicts_with_all = ["criterion", "verify"])]
+        clear: bool,
     },
 }
 

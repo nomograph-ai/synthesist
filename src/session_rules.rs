@@ -84,11 +84,27 @@ pub fn require_open(store: &SynthStore, id: &str, command: &str) -> Result<()> {
              Start it again with `synthesist session start {id}`, \
              or see open sessions with `synthesist session list`."
         ),
-        State::NeverStarted => bail!(
-            "session {id} was never started; `{command}` is accepted only from a started, \
-             open session. Start it with `synthesist session start {id}`, \
-             or see open sessions with `synthesist session list`."
-        ),
+        State::NeverStarted => {
+            let others = other_starters(store, asserter, id)?;
+            if others.is_empty() {
+                bail!(
+                    "session {id} was never started; `{command}` is accepted only from a \
+                     started, open session. Start it with `synthesist session start {id}`, \
+                     or see open sessions with `synthesist session list`."
+                );
+            }
+            let me = asserter
+                .strip_prefix("user:local:")
+                .and_then(|rest| rest.split_once(':'))
+                .map_or(asserter, |(user, _)| user);
+            bail!(
+                "session {id} was started by {}, not by you ({me}); `{command}` is accepted \
+                 only from a session you started, and a session belongs to the user who \
+                 started it. Start your own with `synthesist session start {id}`, or pick \
+                 another id.",
+                others.join(", ")
+            );
+        }
     }
 }
 
@@ -167,4 +183,27 @@ fn last_write(store: &SynthStore, id: &str) -> Option<String> {
         })
         .max()
         .map(|at| at.chars().take(10).collect())
+}
+
+/// Users other than `asserter`'s who have session `id` open.
+fn other_starters(store: &SynthStore, asserter: &str, id: &str) -> Result<Vec<String>> {
+    let mut users = Vec::new();
+    for opener in store.live_session_openers()? {
+        let Some(doc) = store.doc(&opener)? else {
+            continue;
+        };
+        let theirs = asserter_of(&doc);
+        if theirs == asserter || session_id_of(&doc) != id {
+            continue;
+        }
+        let user = theirs
+            .strip_prefix("user:local:")
+            .and_then(|rest| rest.split_once(':'))
+            .map_or(theirs, |(user, _)| user);
+        if !users.iter().any(|u| u == user) {
+            users.push(user.to_string());
+        }
+    }
+    users.sort();
+    Ok(users)
 }

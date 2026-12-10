@@ -51,7 +51,14 @@ command is refused, the error names the legal next step.
   Escape hatch: `--force` takes the task over and makes the caller its
   owner. Tasks with no recorded owner are not restricted.
 - **Acceptance criteria.** `task done` runs every criterion's verify
-  command and refuses to complete the task if any fails. Commands run with
+  command and refuses to complete the task if any fails. **This includes
+  criteria written under 3.0.x, which never ran: whatever text is stored
+  as the verify command is now handed to `sh`, with the caller's
+  credentials, in the caller's directory.** Review them before the first
+  `task done`; `check` lists open tasks whose verify command is not a
+  command on this machine (`acceptance_not_a_command`), and `task
+  acceptance <tree/spec> <id> --clear` removes a task's criteria so they
+  can be rewritten. Commands run with
   `sh -c` in the directory the CLI was invoked from, with stdin closed and
   a per-command timeout (600 seconds by default). All criteria run, and
   the error lists every failure with its exit status and the tail of its
@@ -109,6 +116,11 @@ command is refused, the error names the legal next step.
 
 ### Fixed
 
+- `session list` printed the caller's user name in `asserter_base` for
+  every session. It now prints the asserter that started the session.
+- Using a session id that another user started was refused as "never
+  started". The refusal now names who started it.
+
 - Task properties were lost on every later write. `acceptance`, `owner`,
   `wait_reason`, `failure_note` and `reset_reason` were dropped by the
   next command that touched the task, which is why acceptance criteria
@@ -146,9 +158,12 @@ command is refused, the error names the legal next step.
   of the two tasks. The oldest keeps the id; nothing is merged. `check`
   reports these as `duplicate_head`. `tree reopen` and `task separate`
   are recovery commands and stay available under every surface.
+- `task acceptance <tree/spec> <id> --clear` removes every criterion
+  from a task. Until now criteria could only be added.
 - Duplicate live heads can be collapsed. `spec update` on a spec that
   was added more than once starts from the newest head, supersedes all
-  of them, and reports `collapsed_heads`. An extra tree head is closed
+  of them, and reports `collapsed_heads`; on such a spec it needs no
+  field. An extra tree head is closed
   with `tree close <name> --start-id <id>`; `check` prints the command.
 - `task show` and `task list` print `owner`, `acceptance`, `wait_reason`,
   `failure_note`, `reset_reason`, `gate_approved_by` and
@@ -161,7 +176,11 @@ command is refused, the error names the legal next step.
   `illegal_transition`, `done_with_unmet_dependencies`, `dependency_cycle`,
   `orphan_tree`, `orphan_spec`, `duplicate_head`, `unstarted_session` and
   `dangling_link`. They do not fail the check. `abandoned_task` reports
-  in-progress tasks whose owning session is not open.
+  in-progress tasks whose owning session is not open,
+  `cancelled_dependency` an open task that depends on a cancelled one,
+  `unowned_task` an in-progress task with no owner (any session may
+  complete it), and `acceptance_not_a_command` a verify command that
+  would fail as "command not found".
 - Every `check` warning carries `needs_action` and an `action` saying
   what to do, and `check` prints a per-kind `summary`. `status` lists the
   warnings that block work under `needs_attention`. `synthesist check

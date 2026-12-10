@@ -16,12 +16,19 @@ pub struct Advice {
 }
 
 /// Advice for every warning kind `crate::history_check` emits.
-pub const ADVICE: [Advice; 9] = [
+pub const ADVICE: [Advice; 12] = [
     Advice {
         kind: "abandoned_task",
         needs_action: true,
         action: "Release the tasks from any open session with the `task reset --owned-by` \
                  command in the message, then claim them as usual.",
+    },
+    Advice {
+        kind: "cancelled_dependency",
+        needs_action: true,
+        action: "In PLAN or REPLAN, run the `task update --depends-on` in the message to drop \
+                 the cancelled dependency, or name its replacement instead. Until then the \
+                 task cannot be claimed.",
     },
     Advice {
         kind: "dependency_cycle",
@@ -46,6 +53,22 @@ pub const ADVICE: [Advice; 9] = [
         needs_action: true,
         action: "Run the `spec add` in the message once. Until then nothing can be added \
                  under that spec; tasks already there can still be claimed and completed.",
+    },
+    Advice {
+        kind: "unowned_task",
+        needs_action: false,
+        action: "None needed. The task was left in progress by a release that did not record \
+                 an owner, so any session in EXECUTE may complete it with `task done`. To \
+                 give it an owner first, run the `task reset` in the message, then claim it.",
+    },
+    Advice {
+        kind: "acceptance_not_a_command",
+        needs_action: false,
+        action: "None until the task is completed, but review it first: `task done` runs \
+                 every verify command with sh in the directory it is called from, and \
+                 criteria written under 3.0.x never ran. In PLAN or REPLAN, replace them \
+                 with `task acceptance <tree/spec> <id> --clear` and add real commands, or \
+                 complete the task with `task done --skip-verify`.",
     },
     Advice {
         kind: "illegal_transition",
@@ -126,7 +149,7 @@ can reveal specs missing under it.
 
 | What you find | Way out |
 |---|---|
-| Your session id is refused as never started | `synthesist session start <id>`. A session belongs to the user who started it. |
+| Your session id is refused as never started, or as started by someone else | `synthesist session start <id>`. A session belongs to the user who started it; `session list` shows who that is. |
 | A session is in ORIENT and every write is refused | `phase set plan`, `phase set agree`, wait for the human, `phase set execute`. A session that never set a phase is in ORIENT, even if it was working before the upgrade. |
 | A task is in_progress under a session that is closed or was never started | `synthesist --force task reset --owned-by <session>`, then `task claim`. |
 | A task is in_progress under a session that is open but silent | The refusal says when that session last wrote. Ask the human; if it is abandoned, release its tasks as above. |
@@ -135,11 +158,13 @@ can reveal specs missing under it.
 | A pending task that was in fact done earlier | `task claim`, `task done`. |
 | A done or cancelled task that needs more work | Add a new task, in PLAN or REPLAN. `done` and `cancelled` are final. |
 | A task with gate=human | Ask the human, then `task claim --approved-by <name>`. |
-| A task depends on a cancelled or missing task, or on itself | In PLAN or REPLAN, `task update <tree/spec> <id> --depends-on <ids>`. An empty value clears the list. |
+| A task is in_progress with no owner | An older release did not record one. Any session in EXECUTE may complete it with `task done`; or `task reset`, then `task claim`, to own it first. |
+| A task depends on a cancelled or missing task, or on itself | In PLAN or REPLAN, `task update <tree/spec> <id> --depends-on <ids>`. An empty value clears the list. `check` prints the exact command. |
+| A task has acceptance criteria written under 3.0.x | They never ran before; `task done` now runs each one with `sh` in the directory you call it from. Read them with `task show` first. Some are descriptions, not commands: in PLAN or REPLAN, `task acceptance <tree/spec> <id> --clear`, then add real commands. |
 | Acceptance criteria fail, or cannot run on this machine | Fix the failure, or `task done --skip-verify`; the skip is recorded on the task. |
 | Claims sit under a tree or spec that was never created | `tree add <name> --description <text>`, `spec add <tree/spec> --goal <text>`, once. |
 | A closed tree still needs work | `synthesist tree reopen <name>`. |
-| A tree or spec was added twice | `tree close <name> --start-id <id>` for the extra tree head; any `spec update <tree/spec>` for the spec. `check` prints the exact command. |
+| A tree or spec was added twice | `tree close <name> --start-id <id>` for the extra tree head; `spec update <tree/spec>` with no fields for the spec. `check` prints the exact command. |
 | One task id has several live heads | Two writers added a task under the same id, and commands reach only one. In PLAN or REPLAN, `synthesist task separate <tree/spec> <id>`: the oldest keeps the id, each other head gets a new one, nothing is merged. |
 | A spec's agree snapshot is empty | 3.0.0 dropped it on `spec update`. Pin it again in PLAN or REPLAN with `spec update <tree/spec> --agree-snapshot <ids>`. |
 | `illegal_transition`, `done_with_unmet_dependencies`, `dangling_link`, another user's `unstarted_session` | Nothing. They describe the past. |

@@ -34,9 +34,17 @@ fn load_for(
     })?;
     let status = props.get("status").and_then(|v| v.as_str()).unwrap_or("");
     let path = format!("{tree}/{spec}/{task_id}");
-    task_rules::check_transition(&path, status, action)?;
     let owner = props.get("owner").and_then(|v| v.as_str());
     let owner_state = |id: &str| crate::session_rules::describe_owner(store, id);
+    if action == TaskAction::Claim && status == "in_progress" {
+        return Err(task_rules::refuse_claim_of_held(
+            &path,
+            owner,
+            actor,
+            owner_state,
+        ));
+    }
+    task_rules::check_transition(&path, status, action)?;
     if task_rules::check_owner(&path, owner, action, actor, owner_state)? {
         // Forced takeover: the task now belongs to the acting session.
         props["owner"] = json!(actor.session_id().unwrap_or_default());
@@ -184,9 +192,20 @@ pub fn run(cmd: &TaskCmd, actor: &Actor<'_>) -> Result<()> {
             task_id,
             criterion,
             verify,
+            clear,
         } => {
             let (tree, spec) = parse_tree_spec(tree_spec)?;
-            cmd_task_acceptance(&tree, &spec, task_id, criterion, verify, actor)
+            if *clear {
+                return cmd_task_acceptance_clear(&tree, &spec, task_id, actor);
+            }
+            cmd_task_acceptance(
+                &tree,
+                &spec,
+                task_id,
+                criterion.as_deref().unwrap_or(""),
+                verify.as_deref().unwrap_or(""),
+                actor,
+            )
         }
     }
 }
@@ -659,6 +678,36 @@ fn cmd_task_acceptance(
 
     store.append(ClaimType::Task, props.clone(), Some(prior_id))?;
     json_out(&props)
+}
+
+/// `task acceptance --clear`: remove every criterion from a task, so
+/// criteria that were never commands can be replaced.
+fn cmd_task_acceptance_clear(
+    tree: &str,
+    spec: &str,
+    task_id: &str,
+    actor: &Actor<'_>,
+) -> Result<()> {
+    let mut store = SynthStore::discover_for(actor.session)?;
+    let (prior_id, mut props) =
+        load_for(&store, tree, spec, task_id, TaskAction::Acceptance, actor)?;
+    let removed = props
+        .get("acceptance")
+        .and_then(|v| v.as_array())
+        .map_or(0, Vec::len);
+    if removed == 0 {
+        bail!(
+            "task {tree}/{spec}/{task_id} has no acceptance criteria; \
+             `task acceptance --clear` has nothing to remove."
+        );
+    }
+    if let Some(map) = props.as_object_mut() {
+        map.remove("acceptance");
+    }
+    store.append(ClaimType::Task, props.clone(), Some(prior_id))?;
+    let mut out = props;
+    out["cleared"] = json!(removed);
+    json_out(&out)
 }
 
 #[cfg(test)]

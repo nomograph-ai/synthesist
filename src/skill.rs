@@ -272,6 +272,7 @@ synthesist task update <tree/spec> <id> --summary "revised summary"
 synthesist task update <tree/spec> <id> --depends-on t4,t5   # replace dep list
 synthesist task update <tree/spec> <id> --depends-on ""      # clear dep list
 synthesist task acceptance <tree/spec> <id> --criterion "tests pass" --verify "cargo test"
+synthesist task acceptance <tree/spec> <id> --clear    # remove every criterion (PLAN/REPLAN)
 synthesist task claim <tree/spec> <id>             # pending -> in_progress (sets owner); every dependency must be done
 synthesist task claim <tree/spec> <id> --approved-by "Name"   # required when the task has gate=human
 synthesist task done <tree/spec> <id>              # in_progress -> done; runs every acceptance criterion first
@@ -698,6 +699,7 @@ synthesist task update <tree/spec> <id> --summary "revised summary"
 synthesist task update <tree/spec> <id> --depends-on t4,t5   # replace dep list
 synthesist task update <tree/spec> <id> --depends-on ""      # clear dep list
 synthesist task acceptance <tree/spec> <id> --criterion "tests pass" --verify "cargo test"
+synthesist task acceptance <tree/spec> <id> --clear    # remove every criterion (PLAN/REPLAN)
 synthesist task claim <tree/spec> <id>             # pending -> in_progress (sets owner); every dependency must be done
 synthesist task claim <tree/spec> <id> --approved-by "Name"   # required when the task has gate=human
 synthesist task done <tree/spec> <id>              # in_progress -> done; runs every acceptance criterion first
@@ -809,7 +811,7 @@ route the error prints.** Do not reach for `--force` to get past a
 refusal whose message gives you a legal path:
 
 ```
-error: task upstream/auth/t1 is in_progress; `task claim` is accepted only from: pending. The task is already in_progress; there is nothing to do.
+error: task upstream/auth/t1 is in_progress; `task claim` is accepted only from: pending. It is already yours; run `synthesist task done upstream/auth t1` when the work is finished.
 error: phase violation (plan): `task claim` is not accepted in PLAN; it is accepted in: execute. Path from here: plan -> agree -> execute. AGREE is the human's approval of the plan: present it and wait for their answer before `phase set execute`. Change phase with `synthesist phase set <phase>`, or pass --force to override the phase gate.
 error: task upstream/auth/t2 cannot be claimed: dependency t1 is pending, not done. `task claim` is accepted only when every dependency is done; complete them first, or change the list with `synthesist task update <tree/spec> <id> --depends-on <ids>`.
 error: task upstream/auth/t3 has gate=human; `task claim` is accepted only with --approved-by <name>, naming the person who approved starting it. Stop and ask the human; do not supply a name yourself.
@@ -862,6 +864,9 @@ the rules would refuse today as warnings; they do not fail the check
 | `unstarted_session` | a session wrote claims without being started |
 | `dangling_link` | an outcome's linked spec or a campaign blocker does not exist |
 | `abandoned_task` | in-progress tasks belong to a session that is not open |
+| `cancelled_dependency` | an open task depends on a cancelled task and cannot be claimed |
+| `unowned_task` | an in-progress task has no owner; any session may complete it |
+| `acceptance_not_a_command` | an open task has a verify command that is not a command on this machine |
 
 Every warning carries `needs_action` and an `action` saying what to
 do; `summary` gives the totals per kind.
@@ -881,7 +886,7 @@ can reveal specs missing under it.
 
 | What you find | Way out |
 |---|---|
-| Your session id is refused as never started | `synthesist session start <id>`. A session belongs to the user who started it. |
+| Your session id is refused as never started, or as started by someone else | `synthesist session start <id>`. A session belongs to the user who started it; `session list` shows who that is. |
 | A session is in ORIENT and every write is refused | `phase set plan`, `phase set agree`, wait for the human, `phase set execute`. A session that never set a phase is in ORIENT, even if it was working before the upgrade. |
 | A task is in_progress under a session that is closed or was never started | `synthesist --force task reset --owned-by <session>`, then `task claim`. |
 | A task is in_progress under a session that is open but silent | The refusal says when that session last wrote. Ask the human; if it is abandoned, release its tasks as above. |
@@ -890,11 +895,13 @@ can reveal specs missing under it.
 | A pending task that was in fact done earlier | `task claim`, `task done`. |
 | A done or cancelled task that needs more work | Add a new task, in PLAN or REPLAN. `done` and `cancelled` are final. |
 | A task with gate=human | Ask the human, then `task claim --approved-by <name>`. |
-| A task depends on a cancelled or missing task, or on itself | In PLAN or REPLAN, `task update <tree/spec> <id> --depends-on <ids>`. An empty value clears the list. |
+| A task is in_progress with no owner | An older release did not record one. Any session in EXECUTE may complete it with `task done`; or `task reset`, then `task claim`, to own it first. |
+| A task depends on a cancelled or missing task, or on itself | In PLAN or REPLAN, `task update <tree/spec> <id> --depends-on <ids>`. An empty value clears the list. `check` prints the exact command. |
+| A task has acceptance criteria written under 3.0.x | They never ran before; `task done` now runs each one with `sh` in the directory you call it from. Read them with `task show` first. Some are descriptions, not commands: in PLAN or REPLAN, `task acceptance <tree/spec> <id> --clear`, then add real commands. |
 | Acceptance criteria fail, or cannot run on this machine | Fix the failure, or `task done --skip-verify`; the skip is recorded on the task. |
 | Claims sit under a tree or spec that was never created | `tree add <name> --description <text>`, `spec add <tree/spec> --goal <text>`, once. |
 | A closed tree still needs work | `synthesist tree reopen <name>`. |
-| A tree or spec was added twice | `tree close <name> --start-id <id>` for the extra tree head; any `spec update <tree/spec>` for the spec. `check` prints the exact command. |
+| A tree or spec was added twice | `tree close <name> --start-id <id>` for the extra tree head; `spec update <tree/spec>` with no fields for the spec. `check` prints the exact command. |
 | One task id has several live heads | Two writers added a task under the same id, and commands reach only one. In PLAN or REPLAN, `synthesist task separate <tree/spec> <id>`: the oldest keeps the id, each other head gets a new one, nothing is merged. |
 | A spec's agree snapshot is empty | 3.0.0 dropped it on `spec update`. Pin it again in PLAN or REPLAN with `spec update <tree/spec> --agree-snapshot <ids>`. |
 | `illegal_transition`, `done_with_unmet_dependencies`, `dangling_link`, another user's `unstarted_session` | Nothing. They describe the past. |
