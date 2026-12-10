@@ -2454,11 +2454,14 @@ fn test_session_start_refuses_an_open_id() {
         .output()
         .unwrap();
     assert!(!out.status.success());
+    // The starters are listed by name; this machine's own user name is
+    // one of them, so do not depend on where it sorts.
+    let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        String::from_utf8_lossy(&out.stderr)
-            .contains("someone-else, not by you (third-user); `tree add` is accepted only"),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+        err.contains("session s1 was started by ")
+            && err.contains("someone-else")
+            && err.contains("not by you (third-user); `tree add` is accepted only"),
+        "{err}"
     );
 }
 
