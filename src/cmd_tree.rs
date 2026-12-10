@@ -22,7 +22,55 @@ pub fn run(cmd: &TreeCmd, session: &Option<String>) -> Result<()> {
         TreeCmd::List { include_closed } => cmd_tree_list(*include_closed),
         TreeCmd::Show { name } => cmd_tree_show(name),
         TreeCmd::Close { name, start_id } => cmd_tree_close(name, start_id.as_deref(), session),
+        TreeCmd::Reopen { name } => cmd_tree_reopen(name, session),
     }
+}
+
+/// `tree reopen <name>`: supersede every closed head of the tree with
+/// one open head. Refused when the tree is already open or was never
+/// created.
+fn cmd_tree_reopen(name: &str, session: &Option<String>) -> Result<()> {
+    let mut store = SynthStore::discover_for(session)?;
+    let mut closed: Vec<(String, String)> = Vec::new();
+    let mut description = String::new();
+    for (id, doc) in store.live_docs(&wf::type_iri("tree"))? {
+        let props = bare_props(&doc);
+        if props.get("name").and_then(|v| v.as_str()) != Some(name) {
+            continue;
+        }
+        if props.get("status").and_then(|v| v.as_str()) != Some("closed") {
+            bail!(
+                "tree {name} is open; `tree reopen` is accepted only for a closed tree. \
+                 There is nothing to do."
+            );
+        }
+        let at = doc
+            .get(wf::GENERATED_AT_PRED)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if let Some(d) = props.get("description").and_then(|v| v.as_str())
+            && closed.iter().all(|(_, other)| *other <= at)
+        {
+            description = d.to_string();
+        }
+        closed.push((short_claim_id(&id), at));
+    }
+    if closed.is_empty() {
+        bail!(
+            "tree {name} does not exist; `tree reopen` is accepted only for a closed tree. \
+             Create it with `synthesist tree add {name} --description <text>`, \
+             or list trees with `synthesist tree list --include-closed`."
+        );
+    }
+    let mut props = serde_json::Map::new();
+    props.insert("name".into(), Value::String(name.to_string()));
+    if !description.is_empty() {
+        props.insert("description".into(), Value::String(description));
+    }
+    let prior: Vec<String> = closed.into_iter().map(|(id, _)| id).collect();
+    store.append_over(ClaimType::Tree, Value::Object(props), &prior)?;
+    json_out(&json!({ "reopened": true, "name": name, "status": "active" }))
 }
 
 fn cmd_tree_add(
@@ -32,6 +80,7 @@ fn cmd_tree_add(
     session: &Option<String>,
 ) -> Result<()> {
     let mut store = SynthStore::discover_for(session)?;
+    crate::parents::require_new_tree(&store, name)?;
     let props = json!({ "name": name, "description": description });
     store.append(ClaimType::Tree, props, None)?;
     json_out(&json!({

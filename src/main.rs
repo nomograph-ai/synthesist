@@ -1,3 +1,4 @@
+mod acceptance;
 mod claim_type;
 mod cli;
 mod cmd_campaign;
@@ -16,14 +17,25 @@ mod cmd_spec;
 mod cmd_surface;
 mod cmd_task;
 mod cmd_tree;
+mod dep_rules;
+mod history_check;
 mod integrity;
+mod link_rules;
 mod migrations;
 mod output;
 mod overlay;
+mod parents;
+mod phase_rules;
 mod schema;
+mod session_rules;
 mod skill;
 mod store;
 mod surface;
+mod task_read;
+mod task_rules;
+mod task_separate;
+mod task_table;
+mod upgrade_guide;
 mod validation;
 mod wire_format;
 
@@ -208,6 +220,20 @@ fn run(cli: cli::Cli) -> anyhow::Result<()> {
         }
     }
 
+    // Session liveness for write operations: the session must have been
+    // started and still be open (see `session_rules`). `session start`
+    // and `session close` apply their own rules; `import` replays
+    // claims under their original asserters.
+    if !no_attribution {
+        let (top, sub) = command_path(&cli.command);
+        if !matches!(top, "session" | "import")
+            && let Some(id) = cli.session.as_deref()
+        {
+            let store = store::SynthStore::discover_for(&cli.session)?;
+            session_rules::require_open(&store, id, format!("{top} {sub}").trim())?;
+        }
+    }
+
     // Phase enforcement for write operations. `outcome` is exempted
     // because outcomes record attribution about a spec's fate
     // (completed/abandoned/deferred/superseded_by) and are not a
@@ -228,7 +254,13 @@ fn run(cli: cli::Cli) -> anyhow::Result<()> {
         cli::Command::Migrate { cmd } => cmd_migrate::run(cmd),
         cli::Command::Tree { cmd } => cmd_tree::run(cmd, &cli.session),
         cli::Command::Spec { cmd } => cmd_spec::run(cmd, &cli.session),
-        cli::Command::Task { cmd } => cmd_task::run(cmd, &cli.session),
+        cli::Command::Task { cmd } => cmd_task::run(
+            cmd,
+            &task_rules::Actor {
+                session: &cli.session,
+                force: cli.force,
+            },
+        ),
         cli::Command::Discovery { cmd } => cmd_discovery::run(cmd, &cli.session),
         cli::Command::Campaign { cmd } => cmd_campaign::run(cmd, &cli.session),
         cli::Command::Session { cmd } => cmd_session::run(cmd, &cli.session),
@@ -363,6 +395,7 @@ fn command_path(cmd: &cli::Command) -> (&str, &str) {
                 cli::TreeCmd::List { .. } => "list",
                 cli::TreeCmd::Show { .. } => "show",
                 cli::TreeCmd::Close { .. } => "close",
+                cli::TreeCmd::Reopen { .. } => "reopen",
             },
         ),
         cli::Command::Spec { cmd } => (
@@ -384,6 +417,7 @@ fn command_path(cmd: &cli::Command) -> (&str, &str) {
                 cli::TaskCmd::Claim { .. } => "claim",
                 cli::TaskCmd::Done { .. } => "done",
                 cli::TaskCmd::Reset { .. } => "reset",
+                cli::TaskCmd::Separate { .. } => "separate",
                 cli::TaskCmd::Block { .. } => "block",
                 cli::TaskCmd::Wait { .. } => "wait",
                 cli::TaskCmd::Cancel { .. } => "cancel",
@@ -408,8 +442,21 @@ fn command_path(cmd: &cli::Command) -> (&str, &str) {
                 cli::CampaignCmd::List { .. } => "list",
             },
         ),
+        cli::Command::Outcome { cmd } => (
+            "outcome",
+            match cmd {
+                cli::OutcomeCmd::Add { .. } => "add",
+                cli::OutcomeCmd::List { .. } => "list",
+            },
+        ),
         cli::Command::Session { .. } => ("session", ""),
-        cli::Command::Phase { .. } => ("phase", ""),
+        cli::Command::Phase { cmd } => (
+            "phase",
+            match cmd {
+                cli::PhaseCmd::Set { .. } => "set",
+                cli::PhaseCmd::Show => "show",
+            },
+        ),
         // `import` replays an existing claim log into a fresh estate and
         // is exempt from phase enforcement (it carries no live session).
         // It must report its own `top` here so the exemption at the

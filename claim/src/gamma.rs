@@ -653,8 +653,20 @@ impl Gamma {
         Ok(out)
     }
 
+    /// Every supersession edge as `(superseder, prior)`, for callers
+    /// that walk supersession chains themselves (synthesist's
+    /// plan-at-risk overlay follows a pinned claim to its live head).
+    pub fn supersedes_edges(&self, supersedes_pred: &str) -> Result<Vec<(String, String)>> {
+        self.objects_of(supersedes_pred)
+    }
+
     /// H10: plan-at-risk -- specs whose agreed plan snapshot contains a
     /// claim that has since been superseded by a NEWER claim.
+    ///
+    /// This reports every supersession, including ones that only
+    /// change bookkeeping (a task being claimed or completed), and it
+    /// considers superseded spec versions. Synthesist's overlay no
+    /// longer uses it; it compares plan fields via `supersedes_edges`.
     ///
     /// For each `spec_type` claim with an `agree_pred` set (e.g.
     /// `agreeSnapshot`), for each snapshot member superseded by some

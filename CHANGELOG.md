@@ -1,5 +1,220 @@
 # Changelog
 
+## [Unreleased]
+
+The CLI now enforces the task lifecycle, claim preconditions, acceptance
+criteria and phase rules that its skill file has always described. 3.0.0
+accepted most of these writes silently, so **agents and scripts that
+relied on the lax behaviour will see new errors.** Each rule below lists
+its escape hatch. The on-disk claim format is unchanged, and the rules
+apply to new writes only: estates written by 3.0.0 stay readable, and
+`synthesist check` reports their leftovers as warnings.
+
+### Upgrading
+
+Nothing has to be migrated, and old history is never rejected. After
+upgrading, run `synthesist check`: each warning says whether it needs
+action and what to run. `synthesist check --help` lists every state an
+older estate can be in and the way out; the skill carries the same
+table under "Working on an estate written before these rules". When a
+command is refused, the error names the legal next step.
+
+### Newly enforced
+
+- **Task status transitions.** Every writing task command now checks the
+  status it acts on. `done` and `cancelled` are final.
+
+  | Command | Accepted from | Result |
+  |---|---|---|
+  | `task claim` | pending | in_progress |
+  | `task done` | in_progress | done |
+  | `task reset` | in_progress, blocked, waiting | pending (owner cleared) |
+  | `task block` | pending, in_progress, waiting | blocked |
+  | `task wait` | pending, in_progress, blocked | waiting |
+  | `task cancel` | pending, in_progress, blocked, waiting | cancelled |
+  | `task update`, `task acceptance` | pending, in_progress, blocked, waiting | unchanged |
+
+  Previously `done`, `block`, `wait` and `cancel` were accepted from any
+  status. Escape hatch: none; `--force` does not override the table. To
+  leave `blocked` or `waiting`, use `task reset`. To redo finished work,
+  add a new task.
+- **Dependencies on claim.** `task claim` is refused while any dependency
+  is not done, and names each one with its status. A cancelled or
+  nonexistent dependency counts as unmet. Escape hatch: none; finish the
+  dependencies or change them with `task update --depends-on` (in PLAN or
+  REPLAN).
+- **Human gate on claim.** Claiming a task with `gate=human` requires
+  `--approved-by <name>`, which is stored on the task as
+  `gate_approved_by`. Escape hatch: none; `--force` does not override it.
+- **Task ownership.** `done`, `block`, `wait`, `cancel`, `update`,
+  `acceptance` and `reset` on a task owned by another session are refused.
+  Escape hatch: `--force` takes the task over and makes the caller its
+  owner. Tasks with no recorded owner are not restricted.
+- **Acceptance criteria.** `task done` runs every criterion's verify
+  command and refuses to complete the task if any fails. **This includes
+  criteria written under 3.0.x, which never ran: whatever text is stored
+  as the verify command is now handed to `sh`, with the caller's
+  credentials, in the caller's directory.** Review them before the first
+  `task done`; `check` lists open tasks whose verify command is not a
+  command on this machine (`acceptance_not_a_command`), and `task
+  acceptance <tree/spec> <id> --clear` removes a task's criteria so they
+  can be rewritten. Commands run with
+  `sh -c` in the directory the CLI was invoked from, with stdin closed and
+  a per-command timeout (600 seconds by default). All criteria run, and
+  the error lists every failure with its exit status and the tail of its
+  output. 3.0.0 never ran them. Escape hatches: `--verify-timeout
+  <seconds>` raises the limit; `--skip-verify` completes the task without
+  running anything and records `verify_skipped: true` on it. `--force`
+  does not skip verification.
+- **AGREE cannot be skipped.** A session that has never set a phase is in
+  ORIENT, so its first transition must be `orient -> plan`; previously it
+  could jump straight to any phase. Escape hatch: `--force` still
+  overrides transition validation, except into EXECUTE, which is entered
+  only from AGREE or REFLECT.
+- **Per-phase writes.** `task done` is accepted only in EXECUTE (was also
+  REFLECT and REPLAN). `task update` and `task acceptance` are accepted
+  only in PLAN and REPLAN (were also EXECUTE and REFLECT), because they
+  change the agreed plan. `task add` and `task cancel` are likewise
+  accepted only in PLAN and REPLAN (were also REFLECT): REFLECT can return
+  straight to EXECUTE, so a plan change made there skipped AGREE. Escape
+  hatch: `--force`.
+- **Parents must exist.** `spec add`, `task add`, `discovery add`,
+  `outcome add` and `campaign add` are refused when the tree does not
+  exist or is closed, or the spec does not exist. `campaign add --backlog`
+  needs only an open tree. Escape hatch: none; create the parent first.
+  An estate whose claims sit under a tree with no Tree claim must run
+  `tree add` once before its next add.
+- **Sessions must be started and open.** Every attributed write is
+  refused unless its session was started with `session start` and has not
+  been closed. 3.0.0 accepted any string as `--session`, including one
+  never started, one already closed, and the empty string. A session
+  belongs to the user who started it (its asserter is
+  `user:local:<user>:<id>`), so another user reusing the id must start it
+  too. `session start` is refused for an id the same user already has
+  open, and `session close` is refused while the session owns in-progress
+  tasks. Reads need no session. Escape hatch: none; run `session start`.
+  A closed session can be started again.
+- **A name is added once.** `tree add` for an existing tree name and
+  `spec add` for an existing spec are refused; 3.0.0 appended a second
+  live head. A closed tree keeps its name and cannot be re-added.
+  Escape hatch: none; use `spec update`, `tree reopen`, or another name.
+- **Dependencies are validated when written.** `task add --depends-on`
+  and `task update --depends-on` refuse an id that does not exist in the
+  spec, the task's own id, and any edge that would close a cycle (the
+  loop is printed). 3.0.0 checked this on `update` only. Escape hatch:
+  none.
+- **Links must resolve.** `outcome add --linked-spec` must name another
+  existing spec (`<tree>/<id>`; a bare id means the same tree). Each
+  `campaign add --blocked-by` id must be an existing spec or campaign
+  entry of the same tree. Escape hatch: none; create the target first.
+- **Resetting another session's tasks is a takeover.** `task reset
+  --owned-by <session>` replaces the subcommand's own `--session` flag,
+  which collided with the global one, so recovery claims were written
+  as, and phase-gated on, the dead session. The reset is now recorded
+  under the caller. Escape hatch: `--force`, required when the tasks
+  belong to another session.
+
+### Fixed
+
+- `session list` printed the caller's user name in `asserter_base` for
+  every session. It now prints the asserter that started the session.
+- Using a session id that another user started was refused as "never
+  started". The refusal now names who started it.
+
+- Task properties were lost on every later write. `acceptance`, `owner`,
+  `wait_reason`, `failure_note` and `reset_reason` were dropped by the
+  next command that touched the task, which is why acceptance criteria
+  never ran. `spec update` likewise dropped `agree_snapshot`. All stored
+  properties are now carried through. Specs pinned under 3.0.0 have
+  likely lost their snapshot and need `spec update --agree-snapshot`
+  again.
+- `task reset <tree/spec> <id>` was unreachable and returned
+  `{"reset":[]}`; it now resets that task. A bare `task reset` still
+  resets every in-progress task the calling session owns.
+- `plan-at-risk` flagged every plan as soon as work started, once per
+  earlier spec version. It now compares the plan fields (summary,
+  description, depends_on, files, gate, acceptance) of each pinned task
+  with its live successor and reports one hit per task that changed, was
+  cancelled, or was added after agreement. Hit `detail` gains `reason`,
+  `task_id`, `changed_fields` and `tree`.
+- `task ready` never set `plan_at_risk` on its results; it does now.
+- `task list --active` and `--human` were parsed and ignored. `--active`
+  hides cancelled tasks; `--human` prints a text table.
+- REPORT refused every write, including the closing `discovery add` the
+  skill file's worked example ends with. REPORT now accepts `discovery
+  add` and `spec update`.
+- `outcome add` was refused in ORIENT, AGREE and REPORT despite being
+  documented as phase-exempt; it is now accepted in every phase.
+
+### Added
+
+- `task claim --approved-by <name>`, `task done --verify-timeout
+  <seconds>` and `task reset --owned-by <session>`.
+- `tree reopen <name>` reopens a closed tree. A closed tree accepts no
+  new specs or tasks, and until now nothing could undo a close.
+- `task separate <tree/spec> <id>` gives each live head of one task id
+  its own id. Two writers who add a task to the same spec before seeing
+  each other's log both get the same id, and commands reached only one
+  of the two tasks. The oldest keeps the id; nothing is merged. `check`
+  reports these as `duplicate_head`. `tree reopen` and `task separate`
+  are recovery commands and stay available under every surface.
+- `task acceptance <tree/spec> <id> --clear` removes every criterion
+  from a task. Until now criteria could only be added.
+- Duplicate live heads can be collapsed. `spec update` on a spec that
+  was added more than once starts from the newest head, supersedes all
+  of them, and reports `collapsed_heads`; on such a spec it needs no
+  field. An extra tree head is closed
+  with `tree close <name> --start-id <id>`; `check` prints the command.
+- `task show` and `task list` print `owner`, `acceptance`, `wait_reason`,
+  `failure_note`, `reset_reason`, `gate_approved_by` and
+  `verify_skipped`; `spec show` prints `agree_snapshot`.
+- Task properties `gate_approved_by` and `verify_skipped`, both declared
+  in the SHACL document.
+- `task done` prints a `verification` array with the result of each
+  criterion.
+- `synthesist check` warnings for history the current rules would refuse:
+  `illegal_transition`, `done_with_unmet_dependencies`, `dependency_cycle`,
+  `orphan_tree`, `orphan_spec`, `duplicate_head`, `unstarted_session` and
+  `dangling_link`. They do not fail the check. `abandoned_task` reports
+  in-progress tasks whose owning session is not open,
+  `cancelled_dependency` an open task that depends on a cancelled one,
+  `unowned_task` an in-progress task with no owner (any session may
+  complete it), and `acceptance_not_a_command` a verify command that
+  would fail as "command not found".
+- Every `check` warning carries `needs_action` and an `action` saying
+  what to do, and `check` prints a per-kind `summary`. `status` lists the
+  warnings that block work under `needs_attention`. `synthesist check
+  --help` and the skill print the same guide: each state an older estate
+  can be in, and the way out.
+
+### Changed
+
+- Error text. Lifecycle errors now name the task path, its current
+  state, and what would be accepted, for example ``task k/s/t1 is done;
+  `task cancel` is accepted only from: pending, in_progress, blocked,
+  waiting.`` Phase violations read ``phase violation (plan): `task claim`
+  is not accepted in PLAN; it is accepted in: execute.`` Scripts that
+  matched the old strings (`status is ...; cannot claim (must be
+  pending)`, `no writes allowed in REPORT phase`, `acceptance check
+  failed: ...`) must be updated.
+- Every refusal says what to do next. A status refusal prints the
+  commands that lead there (``To get there, run `synthesist task reset
+  k/s t1`, then `synthesist task claim k/s t1`; then run `task done`
+  again.``). A phase refusal prints the legal sequence of phases (`Legal
+  path: orient -> plan -> agree -> execute`) and says when it passes
+  through the human's approval. An ownership refusal says whether the
+  owning session is still open, closed, or was never started. The
+  human-gate refusal tells the agent to stop and ask.
+- `synthesist skill` describes the enforced rules: the per-phase write
+  table, what `--force` does and does not override, a new Task Lifecycle
+  section (transitions, claim preconditions, ownership, acceptance), the
+  session rules, and the `check` warnings. Its worked example and error
+  examples are now run against the binary by the test suite.
+- Bulk `task reset` output is `{reset, owned_by, reset_by}`; the `session`
+  key is gone, and each reset task carries `previous_owner`.
+- `task reset --session <id>` no longer selects whose tasks to reset. It
+  is now only the global flag: it runs the reset as that session.
+
 ## [3.0.1] - 2026-12-09
 
 Security and dependency maintenance. No CLI changes and no change to

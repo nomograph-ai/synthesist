@@ -56,6 +56,10 @@ Session lifecycle:
    the session
 4. `synthesist session list` -- see active sessions
 
+A write is refused unless its session was started and is still open.
+A session belongs to the user who started it, and cannot be closed while
+it owns in-progress tasks.
+
 There is no `session merge` or `session discard`. Each writer appends to
 its own log, so multi-user writes never collide; peers exchange logs over
 plain git and the gamma index rebuilds from the union. Conflicts are
@@ -72,7 +76,8 @@ The LLM follows a 7-phase state machine: ORIENT -> PLAN -> AGREE -> EXECUTE
 Key rules:
 - Declare phase with `synthesist phase set <phase> --session=<id>`
   (or set `SYNTHESIST_SESSION` and omit the flag).
-- Cannot claim tasks in PLAN. Cannot create tasks in EXECUTE.
+- Cannot claim tasks in PLAN. Cannot create or cancel tasks in EXECUTE
+  or REFLECT.
 - PLAN -> EXECUTE must pass through AGREE (explicit human approval).
 - After each task in EXECUTE, enter REFLECT to assess plan validity.
 - If the plan changes, REPLAN -> AGREE before resuming EXECUTE.

@@ -32,6 +32,7 @@ pub fn validate(props: &Value) -> SchemaResult<()> {
     req_str(map, "summary", TYPE_NAME)?;
     opt_str(map, "description", TYPE_NAME)?;
     opt_str(map, "owner", TYPE_NAME)?;
+    opt_str(map, "gate_approved_by", TYPE_NAME)?;
     let status = req_str(map, "status", TYPE_NAME)?;
     check_enum(status, STATUSES, TYPE_NAME, "status")?;
     if let Some(gate) = opt_str(map, "gate", TYPE_NAME)? {
@@ -39,6 +40,16 @@ pub fn validate(props: &Value) -> SchemaResult<()> {
     }
     opt_str_array(map, "depends_on", TYPE_NAME)?;
     opt_str_array(map, "files", TYPE_NAME)?;
+    if let Some(v) = map.get("verify_skipped")
+        && !v.is_null()
+        && !v.is_boolean()
+    {
+        return Err(SchemaError::WrongType {
+            claim_type: TYPE_NAME.to_string(),
+            field: "verify_skipped".to_string(),
+            expected: "a boolean",
+        });
+    }
     if let Some(v) = map.get("acceptance")
         && !v.is_null()
     {

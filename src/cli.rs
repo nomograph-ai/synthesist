@@ -38,7 +38,14 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "PATH")]
     pub data_dir: Option<PathBuf>,
 
-    /// Skip phase enforcement and phase transition validation.
+    /// Override the phase gates: per-phase write permissions and phase
+    /// transition validation (except that EXECUTE is entered only from
+    /// AGREE or REFLECT). Also takes over a task owned by another
+    /// session. Does not override task status transitions, claim
+    /// dependencies, the human gate, acceptance checks, dependency and
+    /// link validation, the requirement that a tree or spec exists and
+    /// is added only once, or the requirement that the session was
+    /// started and is open.
     #[arg(long, global = true)]
     pub force: bool,
 
@@ -59,7 +66,9 @@ pub enum Command {
     Init,
     /// Estate overview: trees, task counts, ready tasks, sessions, phase.
     Status,
-    /// Validate referential integrity across all tables.
+    /// Validate referential integrity, and report history the current
+    /// rules would refuse as warnings. Each warning carries an `action`.
+    #[command(after_long_help = crate::upgrade_guide::GUIDE)]
     Check,
     /// List prior claims superseded by more than one live successor
     /// (diamond conflicts). Read-only; needs no session.
@@ -281,6 +290,13 @@ pub enum TreeCmd {
         #[arg(long)]
         start_id: Option<String>,
     },
+    /// Reopen a closed tree, so specs and tasks can be added under it
+    /// again. Appends a superseding `Tree` claim without the `closed`
+    /// status.
+    Reopen {
+        /// Name of the closed tree.
+        name: String,
+    },
 }
 
 // --- Spec ---
@@ -401,7 +417,8 @@ pub enum TaskCmd {
         /// Task ID (e.g. "t1").
         task_id: String,
     },
-    /// Update task summary, description, files, or dependencies.
+    /// Update task summary, description, files, or dependencies. Refused
+    /// on done and cancelled tasks.
     Update {
         /// Path in tree/spec format.
         tree_spec: String,
@@ -425,43 +442,75 @@ pub enum TaskCmd {
         depends_on: Option<Vec<String>>,
     },
     /// Claim a task: pending -> in_progress. Sets owner to session ID.
+    /// Refused while any dependency is not done.
     Claim {
         /// Path in tree/spec format.
         tree_spec: String,
         /// Task ID.
         task_id: String,
+        /// Name of the person who approved starting this task. Required
+        /// for a task with gate=human, and recorded on the claim.
+        #[arg(long, value_name = "NAME")]
+        approved_by: Option<String>,
     },
-    /// Complete a task: in_progress -> done. Runs acceptance criteria if any.
+    /// Complete a task: in_progress -> done. Runs every acceptance
+    /// criterion's verify command in the current directory first and
+    /// refuses to complete the task if any fails.
     Done {
         /// Path in tree/spec format.
         tree_spec: String,
         /// Task ID.
         task_id: String,
-        /// Skip running acceptance criteria verify commands.
+        /// Complete the task without running the verify commands. The
+        /// skip is recorded on the task as `verify_skipped`.
         #[arg(long)]
         skip_verify: bool,
+        /// Seconds each verify command may run before it counts as failed.
+        #[arg(
+            long,
+            value_name = "SECONDS",
+            default_value_t = crate::acceptance::DEFAULT_TIMEOUT_SECS,
+            value_parser = clap::value_parser!(u64).range(1..)
+        )]
+        verify_timeout: u64,
     },
-    /// Reset orphaned task: in_progress -> pending. For crash recovery.
+    /// Give each live head of one task id its own id. Use when two
+    /// writers added a task under the same id: the oldest keeps the id
+    /// and every other head moves to a fresh one, unchanged otherwise.
+    Separate {
+        /// Path in tree/spec format.
+        tree_spec: String,
+        /// The task id that has several live heads.
+        task_id: String,
+    },
+    /// Reset a task: in_progress, blocked or waiting -> pending, clearing
+    /// the owner. With no task named, resets every in_progress task the
+    /// calling session owns. `--owned-by` resets another session's
+    /// in_progress tasks instead (crash recovery) and needs --force.
     Reset {
-        /// Path in tree/spec format (omit for --session bulk reset).
+        /// Path in tree/spec format (omit for a bulk reset).
+        #[arg(requires = "task_id")]
         tree_spec: Option<String>,
-        /// Task ID (omit for --session bulk reset).
+        /// Task ID (omit for a bulk reset).
         task_id: Option<String>,
-        /// Reset all in_progress tasks owned by this session.
-        #[arg(long)]
-        session: Option<String>,
+        /// Bulk reset the in_progress tasks owned by this session
+        /// instead of the caller's. The reset is recorded under the
+        /// calling session; another session's tasks need --force.
+        #[arg(long, value_name = "SESSION", conflicts_with = "tree_spec")]
+        owned_by: Option<String>,
         /// Why the task is being reset.
         #[arg(long)]
         reason: Option<String>,
     },
-    /// Block a task: pending or in_progress -> blocked.
+    /// Block a task: pending, in_progress or waiting -> blocked.
     Block {
         /// Path in tree/spec format.
         tree_spec: String,
         /// Task ID.
         task_id: String,
     },
-    /// Set a task to waiting with a reason.
+    /// Set a task to waiting with a reason: pending, in_progress or
+    /// blocked -> waiting.
     Wait {
         /// Path in tree/spec format.
         tree_spec: String,
@@ -471,7 +520,7 @@ pub enum TaskCmd {
         #[arg(long)]
         reason: String,
     },
-    /// Cancel a task. Cannot cancel done tasks.
+    /// Cancel a task: any status except done and cancelled, which are final.
     Cancel {
         /// Path in tree/spec format.
         tree_spec: String,
@@ -487,17 +536,22 @@ pub enum TaskCmd {
         tree_spec: String,
     },
     /// Add an acceptance criterion with a shell command to verify it.
+    /// `task done` runs every command with `sh -c`. `--clear` removes
+    /// all criteria from the task instead.
     Acceptance {
         /// Path in tree/spec format.
         tree_spec: String,
         /// Task ID.
         task_id: String,
         /// What must be true (e.g. "all tests pass").
-        #[arg(long)]
-        criterion: String,
+        #[arg(long, required_unless_present = "clear")]
+        criterion: Option<String>,
         /// Shell command to verify (e.g. "cargo test").
-        #[arg(long)]
-        verify: String,
+        #[arg(long, required_unless_present = "clear")]
+        verify: Option<String>,
+        /// Remove every criterion from the task.
+        #[arg(long, conflicts_with_all = ["criterion", "verify"])]
+        clear: bool,
     },
 }
 
@@ -750,6 +804,8 @@ const REGISTRY: &[(&str, bool)] = &[
     ("tree list", true),
     ("tree show", true),
     ("tree close", true),
+    ("tree reopen", false),
+    ("task separate", false),
     // --- spec ---
     ("spec add", true),
     ("spec show", true),
@@ -811,10 +867,14 @@ const REGISTRY: &[(&str, bool)] = &[
 /// active manifest would otherwise exclude it.
 const ALWAYS_ALLOWED_TOP: &[&str] = &["surface", "version", "init", "skill"];
 
+/// Recovery commands: the only way out of a state an older estate can
+/// be in, so no surface may hide them.
+const ALWAYS_ALLOWED_KEYS: &[&str] = &["tree reopen", "task separate"];
+
 /// True when `key` is always permitted regardless of the active manifest.
 pub fn always_allowed(key: &str) -> bool {
     let top = key.split_whitespace().next().unwrap_or(key);
-    ALWAYS_ALLOWED_TOP.contains(&top)
+    ALWAYS_ALLOWED_TOP.contains(&top) || ALWAYS_ALLOWED_KEYS.contains(&key)
 }
 
 /// Map a parsed [`Command`] (including its subcommand) to its REGISTRY key.
@@ -838,6 +898,7 @@ pub fn command_key(cmd: &Command) -> Option<&'static str> {
             TreeCmd::List { .. } => "tree list",
             TreeCmd::Show { .. } => "tree show",
             TreeCmd::Close { .. } => "tree close",
+            TreeCmd::Reopen { .. } => "tree reopen",
         },
         Command::Spec { cmd } => match cmd {
             SpecCmd::Add { .. } => "spec add",
@@ -853,6 +914,7 @@ pub fn command_key(cmd: &Command) -> Option<&'static str> {
             TaskCmd::Claim { .. } => "task claim",
             TaskCmd::Done { .. } => "task done",
             TaskCmd::Reset { .. } => "task reset",
+            TaskCmd::Separate { .. } => "task separate",
             TaskCmd::Block { .. } => "task block",
             TaskCmd::Wait { .. } => "task wait",
             TaskCmd::Cancel { .. } => "task cancel",

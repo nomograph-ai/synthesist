@@ -461,7 +461,7 @@ fn v3_log_line_contains_correct_type_for_tree() {
 // chain broke: every version went live (instead of one head) and `check`
 // reported `dangling_supersedes`.
 //
-// This builds a 4-step Task chain (add -> claim -> block -> done),
+// This builds a 4-step Task chain (add -> update -> claim -> done),
 // exports, imports into a fresh estate, then asserts the imported estate
 // has exactly ONE live Task head and `check` reports 0 dangling.
 // ---------------------------------------------------------------------------
@@ -495,6 +495,18 @@ fn supersession_chain_survives_export_import_roundtrip() {
         .args(["task", "add", "alpha/graphs", "the one task", "--id", "t1"])
         .assert()
         .success();
+    // Step 2, still in PLAN: an update supersedes the added claim.
+    synth_s(&src, session)
+        .args([
+            "task",
+            "update",
+            "alpha/graphs",
+            "t1",
+            "--summary",
+            "the task",
+        ])
+        .assert()
+        .success();
 
     synth_s(&src, session)
         .args(["phase", "set", "agree"])
@@ -505,13 +517,9 @@ fn supersession_chain_survives_export_import_roundtrip() {
         .assert()
         .success();
 
-    // Steps 2-4: each transition supersedes the prior Task head.
+    // Steps 3-4: each transition supersedes the prior Task head.
     synth_s(&src, session)
         .args(["task", "claim", "alpha/graphs", "t1"]) // -> in_progress
-        .assert()
-        .success();
-    synth_s(&src, session)
-        .args(["task", "block", "alpha/graphs", "t1"]) // -> blocked
         .assert()
         .success();
     synth_s(&src, session)
