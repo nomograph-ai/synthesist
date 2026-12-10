@@ -173,16 +173,33 @@ fn cmd_spec_update(
     }
 
     let mut store = SynthStore::discover_for(session)?;
-    let heads = live_spec_heads(&store, tree)?;
-    let (prior_id, prior_props) = heads
+    // A spec added more than once has several live heads. The update
+    // starts from the newest and supersedes all of them, which leaves
+    // one head.
+    let mut heads: Vec<(String, Value)> = live_spec_heads(&store, tree)?
         .into_iter()
-        .find(|(_, p)| p.get("id").and_then(|v| v.as_str()) == Some(spec))
-        .ok_or_else(|| {
-            anyhow!(
-                "spec not found: {tree}/{spec}. \
+        .filter(|(_, p)| p.get("id").and_then(|v| v.as_str()) == Some(spec))
+        .collect();
+    let written_at = |id: &str| -> String {
+        store
+            .doc(id)
+            .ok()
+            .flatten()
+            .and_then(|doc| {
+                doc.get(wf::GENERATED_AT_PRED)
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_default()
+    };
+    heads.sort_by_key(|(id, _)| std::cmp::Reverse(written_at(id)));
+    let prior_ids: Vec<String> = heads.iter().map(|(id, _)| id.clone()).collect();
+    let (_, prior_props) = heads.into_iter().next().ok_or_else(|| {
+        anyhow!(
+            "spec not found: {tree}/{spec}. \
              List specs in this tree with `synthesist spec list {tree}`."
-            )
-        })?;
+        )
+    })?;
 
     let mut props: Map<String, Value> = prior_props
         .as_object()
@@ -219,8 +236,12 @@ fn cmd_spec_update(
         props.insert("topics".into(), Value::from(vec![spec.to_string()]));
     }
 
-    store.append(ClaimType::Spec, Value::Object(props), Some(prior_id))?;
-    json_out(&json!({"ok": true, "tree": tree, "id": spec}))
+    store.append_over(ClaimType::Spec, Value::Object(props), &prior_ids)?;
+    let mut out = json!({"ok": true, "tree": tree, "id": spec});
+    if prior_ids.len() > 1 {
+        out["collapsed_heads"] = json!(prior_ids.len());
+    }
+    json_out(&out)
 }
 
 fn cmd_spec_list(tree: &str) -> Result<()> {

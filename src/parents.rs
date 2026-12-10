@@ -30,7 +30,8 @@ pub fn require_open_tree(store: &SynthStore, tree: &str) -> Result<()> {
     if found {
         bail!(
             "tree {tree} is closed; writes are accepted only under an open tree. \
-             List open trees with `synthesist tree list`."
+             Reopen it with `synthesist tree reopen {tree}`, \
+             or list open trees with `synthesist tree list`."
         );
     }
     bail!(
@@ -69,8 +70,8 @@ pub fn require_new_tree(store: &SynthStore, tree: &str) -> Result<()> {
         if props.get("status").and_then(|v| v.as_str()) == Some("closed") {
             bail!(
                 "tree {tree} already exists and is closed; `tree add` is accepted only for \
-                 a new name, and a closed tree cannot be re-added. Choose another name, \
-                 or inspect it with `synthesist tree list --include-closed`."
+                 a new name. Reopen it with `synthesist tree reopen {tree}`, \
+                 or choose another name."
             );
         }
         bail!(

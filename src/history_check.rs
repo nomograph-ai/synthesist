@@ -283,17 +283,43 @@ fn orphans(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> {
 fn duplicate_heads(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> {
     for (type_name, noun) in [("tree", "tree"), ("spec", "spec")] {
         let mut heads: BTreeMap<String, usize> = BTreeMap::new();
-        for (_, doc) in store.live_docs(&wf::type_iri(type_name))? {
+        let mut ids: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (id, doc) in store.live_docs(&wf::type_iri(type_name))? {
             let props = bare_props(&doc);
             let text = |key: &str| props.get(key).and_then(|v| v.as_str()).unwrap_or("");
+            // A closed head of a tree is a duplicate that was dealt
+            // with; only open heads count.
+            if type_name == "tree" && text("status") == "closed" {
+                continue;
+            }
             let path = if type_name == "tree" {
                 text("name").to_string()
             } else {
                 format!("{}/{}", text("tree"), text("id"))
             };
+            ids.entry(path.clone())
+                .or_default()
+                .push(short_claim_id(&id));
             *heads.entry(path).or_default() += 1;
         }
         for (path, count) in heads.into_iter().filter(|(_, n)| *n > 1) {
+            let exit = if type_name == "tree" {
+                let extra = &ids[&path][1..];
+                format!(
+                    "close the extra head(s) with {}",
+                    extra
+                        .iter()
+                        .map(|id| format!("`synthesist tree close {path} --start-id {id}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            } else {
+                format!(
+                    "any `synthesist spec update {path} ...` collapses them into one, \
+                     starting from the newest; check the result with \
+                     `synthesist spec show {path}`"
+                )
+            };
             issues.push(json!({
                 "level": "warn",
                 "kind": "duplicate_head",
@@ -301,7 +327,7 @@ fn duplicate_heads(store: &SynthStore, issues: &mut Vec<Value>) -> Result<()> {
                 "claim_count": count,
                 "message": format!(
                     "{noun} {path} has {count} live heads; it was added more than once. \
-                     Reads show one of them; see `synthesist conflicts`"
+                     Reads show one of them; {exit}"
                 ),
             }));
         }

@@ -288,6 +288,13 @@ pub enum TreeCmd {
         #[arg(long)]
         start_id: Option<String>,
     },
+    /// Reopen a closed tree, so specs and tasks can be added under it
+    /// again. Appends a superseding `Tree` claim without the `closed`
+    /// status.
+    Reopen {
+        /// Name of the closed tree.
+        name: String,
+    },
 }
 
 // --- Spec ---
@@ -869,6 +876,7 @@ pub fn command_key(cmd: &Command) -> Option<&'static str> {
             TreeCmd::List { .. } => "tree list",
             TreeCmd::Show { .. } => "tree show",
             TreeCmd::Close { .. } => "tree close",
+            TreeCmd::Reopen { .. } => "tree reopen",
         },
         Command::Spec { cmd } => match cmd {
             SpecCmd::Add { .. } => "spec add",

@@ -318,6 +318,21 @@ impl SynthStore {
         crate::schema::validate_props(&claim_type, &props)
             .map_err(anyhow::Error::from)
             .context("validate claim before append")?;
+        self.append_inner(claim_type, props, supersedes.as_slice())
+    }
+
+    /// Append a typed claim (validated) that supersedes every claim in
+    /// `supersedes`. Used to collapse duplicate live heads of one
+    /// entity into a single head.
+    pub fn append_over(
+        &mut self,
+        claim_type: ClaimType,
+        props: Value,
+        supersedes: &[ClaimId],
+    ) -> Result<ClaimId> {
+        crate::schema::validate_props(&claim_type, &props)
+            .map_err(anyhow::Error::from)
+            .context("validate claim before append")?;
         self.append_inner(claim_type, props, supersedes)
     }
 
@@ -329,14 +344,14 @@ impl SynthStore {
         props: Value,
         supersedes: Option<ClaimId>,
     ) -> Result<ClaimId> {
-        self.append_inner(claim_type, props, supersedes)
+        self.append_inner(claim_type, props, supersedes.as_slice())
     }
 
     fn append_inner(
         &mut self,
         claim_type: ClaimType,
         props: Value,
-        supersedes: Option<ClaimId>,
+        supersedes: &[ClaimId],
     ) -> Result<ClaimId> {
         let asserter = self.asserter.as_deref().ok_or_else(|| {
             anyhow!(
@@ -367,7 +382,7 @@ impl SynthStore {
             &props,
             asserter,
             &generated_at,
-            supersedes.as_deref(),
+            supersedes,
         );
 
         writer
@@ -658,7 +673,7 @@ fn build_jsonld_doc(
     props: &Value,
     asserter: &str,
     generated_at: &str,
-    supersedes: Option<&str>,
+    supersedes: &[ClaimId],
 ) -> Value {
     use crate::wire_format as wf;
     use serde_json::Map;
@@ -678,11 +693,26 @@ fn build_jsonld_doc(
         wf::ATTRIBUTED_TO_PRED.into(),
         Value::String(wf::asserter_iri(asserter)),
     );
-    if let Some(sup) = supersedes {
-        doc.insert(
-            wf::SUPERSEDES_PRED.into(),
-            Value::String(wf::claim_iri(sup)),
-        );
+    // One superseded claim is written as a string, as it always was;
+    // several (a collapse of duplicate heads) as an array.
+    match supersedes {
+        [] => {}
+        [one] => {
+            doc.insert(
+                wf::SUPERSEDES_PRED.into(),
+                Value::String(wf::claim_iri(one)),
+            );
+        }
+        many => {
+            doc.insert(
+                wf::SUPERSEDES_PRED.into(),
+                Value::Array(
+                    many.iter()
+                        .map(|id| Value::String(wf::claim_iri(id)))
+                        .collect(),
+                ),
+            );
+        }
     }
     if let Some(props_map) = props.as_object() {
         for (k, v) in props_map {

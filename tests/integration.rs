@@ -2213,12 +2213,12 @@ fn test_second_add_of_tree_or_spec_is_refused() {
     ok_json(&tmp, &["tree", "add", "other", "--description", "d"]);
     ok_json(&tmp, &["spec", "add", "other/s", "--goal", "g"]);
 
-    // A closed tree keeps its name.
+    // A closed tree keeps its name; the way back is `tree reopen`.
     ok_json(&tmp, &["tree", "close", "other"]);
     let err = err_text(&tmp, &["tree", "add", "other", "--description", "d"]);
     assert!(
         err.contains("tree other already exists and is closed")
-            && err.contains("cannot be re-added"),
+            && err.contains("Reopen it with `synthesist tree reopen other`"),
         "{err}"
     );
 
@@ -2472,7 +2472,7 @@ fn test_session_close_refuses_while_tasks_are_in_progress() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         err.contains("session s1 still owns 2 in_progress task(s): k/s/t1, k/s/t2")
-            && err.contains("synthesist --session s1 task reset"),
+            && err.contains("`synthesist --force task reset --owned-by s1`"),
         "{err}"
     );
     // Still open, still able to write.
@@ -2698,8 +2698,17 @@ fn test_skill_error_examples_are_real() {
     };
     let quoted = |err: &str| {
         assert!(err.starts_with("error: "), "{err}");
+        // The one varying part of any quoted error is a date.
+        let marker = "last wrote on ";
+        let err = &match err.find(marker) {
+            Some(at) => {
+                let date = at + marker.len();
+                format!("{}<date>{}", &err[..date], &err[date + 10..])
+            }
+            None => err.to_string(),
+        };
         assert!(
-            skill.contains(err),
+            skill.contains(err.as_str()),
             "the skill does not quote this error verbatim:\n{err}"
         );
     };
@@ -2852,7 +2861,8 @@ fn test_ownership_refusal_describes_the_owning_session() {
     let (_, _, err) = run_as(&tmp, "s2", &["task", "done", "k/s", "t1"]);
     assert!(
         err.contains("already owned by s1")
-            && err.contains("Session s1 is still open: check with whoever is running it"),
+            && err.contains("Session s1 is still open and last wrote on 20")
+            && err.contains(": check with whoever is running it"),
         "{err}"
     );
 
@@ -2906,4 +2916,194 @@ fn test_gate_refusal_tells_the_agent_to_ask() {
                 .ends_with("Stop and ask the human; do not supply a name yourself."),
         "{err}"
     );
+}
+
+// -----------------------------------------------------------------------------
+// Every legacy state has a way out (enforcement t23)
+// -----------------------------------------------------------------------------
+
+/// A closed tree refuses new work and says how to reopen it; after
+/// `tree reopen` the same command is accepted.
+#[test]
+fn test_closed_tree_can_be_reopened() {
+    let tmp = estate_in_plan();
+    ok_json(&tmp, &["tree", "close", "k"]);
+    let err = err_text(&tmp, &["task", "add", "k/s", "more"]);
+    assert!(
+        err.contains("tree k is closed") && err.contains("`synthesist tree reopen k`"),
+        "{err}"
+    );
+    let out = ok_json(&tmp, &["tree", "reopen", "k"]);
+    assert_eq!(out["reopened"], true);
+    ok_json(&tmp, &["task", "add", "k/s", "more"]);
+    let trees = read_json(&tmp, &["tree", "list"]);
+    assert_eq!(trees["trees"].as_array().unwrap().len(), 1);
+    assert_eq!(trees["trees"][0]["description"], "d");
+
+    // Closing and reopening again still works, and leaves one head.
+    ok_json(&tmp, &["tree", "close", "k"]);
+    ok_json(&tmp, &["tree", "reopen", "k"]);
+    assert_eq!(
+        read_json(&tmp, &["tree", "list", "--include-closed"])["trees"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let err = err_text(&tmp, &["tree", "reopen", "k"]);
+    assert!(
+        err.contains("tree k is open") && err.contains("nothing to do"),
+        "{err}"
+    );
+    let err = err_text(&tmp, &["tree", "reopen", "nope"]);
+    assert!(
+        err.contains("tree nope does not exist")
+            && err.contains("`synthesist tree add nope --description <text>`"),
+        "{err}"
+    );
+}
+
+/// An estate where two writers each added tree `k` and spec `k/s`, so
+/// both have two live heads. Session `s1` (this user) is in PLAN.
+fn estate_with_duplicate_heads() -> TempDir {
+    let tmp = estate_in_plan();
+    let other = tempfile::tempdir().unwrap();
+    let theirs = |args: &[&str]| {
+        synth(&other)
+            .env("USER", "someone-else")
+            .args(args)
+            .assert()
+            .success();
+    };
+    theirs(&["init"]);
+    theirs(&["session", "start", "theirs"]);
+    theirs(&[
+        "--session",
+        "theirs",
+        "--force",
+        "tree",
+        "add",
+        "k",
+        "--description",
+        "their tree",
+    ]);
+    theirs(&[
+        "--session",
+        "theirs",
+        "--force",
+        "spec",
+        "add",
+        "k/s",
+        "--goal",
+        "their goal",
+    ]);
+    for entry in std::fs::read_dir(other.path().join("claims")).unwrap() {
+        let entry = entry.unwrap();
+        if entry.path().join("log.jsonl").is_file() {
+            let target = tmp.path().join("claims").join(entry.file_name());
+            std::fs::create_dir_all(&target).unwrap();
+            std::fs::copy(entry.path().join("log.jsonl"), target.join("log.jsonl")).unwrap();
+        }
+    }
+    let _ = std::fs::remove_file(tmp.path().join("claims/_view.gamma"));
+    tmp
+}
+
+fn warnings_of(dir: &TempDir, kind: &str) -> Vec<String> {
+    read_json(dir, &["check"])["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == kind)
+        .map(|i| i["message"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// Duplicate heads are collapsed by the commands the warning names, and
+/// the warning goes away.
+#[test]
+fn test_duplicate_heads_can_be_collapsed() {
+    let tmp = estate_with_duplicate_heads();
+    let before = warnings_of(&tmp, "duplicate_head");
+    assert_eq!(before.len(), 2, "{before:?}");
+    let tree_warning = before.iter().find(|m| m.starts_with("tree k ")).unwrap();
+    let spec_warning = before.iter().find(|m| m.starts_with("spec k/s ")).unwrap();
+    assert!(
+        spec_warning.contains("any `synthesist spec update k/s ...` collapses them"),
+        "{spec_warning}"
+    );
+
+    // The spec: one update leaves one head.
+    let out = ok_json(
+        &tmp,
+        &["spec", "update", "k/s", "--goal", "the goal we keep"],
+    );
+    assert_eq!(out["collapsed_heads"], 2);
+    assert_eq!(
+        read_json(&tmp, &["spec", "show", "k/s"])["goal"],
+        "the goal we keep"
+    );
+    assert_eq!(
+        read_json(&tmp, &["spec", "list", "k"])["specs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    // A later update has nothing left to collapse.
+    let out = ok_json(&tmp, &["spec", "update", "k/s", "--constraints", "c"]);
+    assert!(out.get("collapsed_heads").is_none());
+
+    // The tree: run the command the warning prints.
+    assert_eq!(
+        follow_directions(&tmp, "s1", tree_warning),
+        1,
+        "{tree_warning}"
+    );
+    assert!(warnings_of(&tmp, "duplicate_head").is_empty());
+    // The tree is still open and still accepts work.
+    ok_json(&tmp, &["task", "add", "k/s", "after the collapse"]);
+    assert_eq!(read_json(&tmp, &["check"])["passed"], true);
+}
+
+/// Work left in progress by an open session of another user can be
+/// released by anyone, using the command `session close` prints, and
+/// the session can then be closed.
+#[test]
+fn test_abandoned_session_can_be_released_and_closed_by_anyone() {
+    let tmp = estate_with_task_in("in_progress");
+    let as_other = |args: &[&str]| {
+        let out = synth(&tmp)
+            .env("USER", "someone-else")
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    };
+    assert!(as_other(&["session", "start", "rescue"]).0);
+    let (ok, err) = as_other(&["session", "close", "s1"]);
+    assert!(!ok);
+    assert!(
+        err.contains(
+            "release them from any open session with `synthesist --force task reset --owned-by s1`"
+        ),
+        "{err}"
+    );
+    let (ok, err) = as_other(&[
+        "--session",
+        "rescue",
+        "--force",
+        "task",
+        "reset",
+        "--owned-by",
+        "s1",
+    ]);
+    assert!(ok, "{err}");
+    let (ok, err) = as_other(&["session", "close", "s1"]);
+    assert!(ok, "{err}");
+    assert_eq!(show(&tmp, "t1")["status"], "pending");
 }

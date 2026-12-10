@@ -116,8 +116,8 @@ pub fn require_no_open_work(store: &SynthStore, id: &str) -> Result<()> {
     owned.sort();
     bail!(
         "session {id} still owns {} in_progress task(s): {}; `session close` is accepted only \
-         when the session owns none. Complete them, or release them with \
-         `synthesist --session {id} task reset`.",
+         when the session owns none. Complete them from that session, or release them \
+         from any open session with `synthesist --force task reset --owned-by {id}`.",
         owned.len(),
         owned.join(", ")
     );
@@ -129,9 +129,12 @@ pub fn require_no_open_work(store: &SynthStore, id: &str) -> Result<()> {
 pub fn describe_owner(store: &SynthStore, id: &str) -> String {
     let open = store.session_is_live(id).unwrap_or(false);
     if open {
+        let last = last_write(store, id)
+            .map(|at| format!(" and last wrote on {at}"))
+            .unwrap_or_default();
         return format!(
-            "Session {id} is still open: check with whoever is running it before taking \
-             its work."
+            "Session {id} is still open{last}: check with whoever is running it before \
+             taking its work."
         );
     }
     let session_type = wf::type_iri("session");
@@ -146,4 +149,22 @@ pub fn describe_owner(store: &SynthStore, id: &str) -> String {
     } else {
         format!("Session {id} was never started, so it will not finish the task.")
     }
+}
+
+/// The date (`YYYY-MM-DD`) of the newest claim any writer attributed to
+/// session `id`. Lets a reader judge whether an open session is still
+/// in use.
+fn last_write(store: &SynthStore, id: &str) -> Option<String> {
+    let suffix = format!(":{id}");
+    store
+        .iter_claims()
+        .ok()?
+        .filter(|doc| asserter_of(doc).ends_with(&suffix))
+        .filter_map(|doc| {
+            doc.get(wf::GENERATED_AT_PRED)
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })
+        .max()
+        .map(|at| at.chars().take(10).collect())
 }

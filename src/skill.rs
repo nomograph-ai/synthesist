@@ -93,7 +93,13 @@ fn generate_skill_for_manifest(manifest: &crate::surface::manifest::Manifest) ->
     emit_section_if_permitted(
         &mut out,
         &permitted,
-        &["tree add", "tree list", "tree show", "tree close"],
+        &[
+            "tree add",
+            "tree list",
+            "tree show",
+            "tree close",
+            "tree reopen",
+        ],
         TREES_SECTION,
     );
     emit_section_if_permitted(
@@ -236,7 +242,8 @@ synthesist tree add <name> --description TEXT     # e.g. tree add upstream --des
 synthesist tree list                              # hides closed trees
 synthesist tree list --include-closed             # include trees superseded with status=closed
 synthesist tree show <name>                       # name, description, spec_count, session_count
-synthesist tree close <name>                      # supersede with status=closed; permanent, the name cannot be re-added
+synthesist tree close <name>                      # supersede with status=closed; nothing can be added under it until reopened
+synthesist tree reopen <name>                     # reopen a closed tree
 synthesist tree close <name> --start-id <hash>    # disambiguate when multiple trees share <name>
 ```"#;
 
@@ -660,7 +667,8 @@ synthesist tree add <name> --description TEXT     # e.g. tree add upstream --des
 synthesist tree list                              # hides closed trees
 synthesist tree list --include-closed             # include trees superseded with status=closed
 synthesist tree show <name>                       # name, description, spec_count, session_count
-synthesist tree close <name>                      # supersede with status=closed; permanent, the name cannot be re-added
+synthesist tree close <name>                      # supersede with status=closed; nothing can be added under it until reopened
+synthesist tree reopen <name>                     # reopen a closed tree
 synthesist tree close <name> --start-id <hash>    # disambiguate when multiple trees share <name>
 ```
 
@@ -803,7 +811,7 @@ error: task upstream/auth/t1 is in_progress; `task claim` is accepted only from:
 error: phase violation (plan): `task claim` is not accepted in PLAN; it is accepted in: execute. Path from here: plan -> agree -> execute. AGREE is the human's approval of the plan: present it and wait for their answer before `phase set execute`. Change phase with `synthesist phase set <phase>`, or pass --force to override the phase gate.
 error: task upstream/auth/t2 cannot be claimed: dependency t1 is pending, not done. `task claim` is accepted only when every dependency is done; complete them first, or change the list with `synthesist task update <tree/spec> <id> --depends-on <ids>`.
 error: task upstream/auth/t3 has gate=human; `task claim` is accepted only with --approved-by <name>, naming the person who approved starting it. Stop and ask the human; do not supply a name yourself.
-error: task upstream/auth/t1 already owned by research; `task done` is accepted only from the owning session. Session research is still open: check with whoever is running it before taking its work. Pass --force to take the task over.
+error: task upstream/auth/t1 already owned by research; `task done` is accepted only from the owning session. Session research is still open and last wrote on <date>: check with whoever is running it before taking its work. Pass --force to take the task over.
 error: invalid phase transition: plan -> execute (valid: agree). EXECUTE is entered only from agree or reflect; --force does not skip AGREE. Legal path: plan -> agree -> execute, one `synthesist phase set <phase>` at a time. AGREE is the human's approval of the plan: present it and wait for their answer before `phase set execute`.
 error: session ghost was never started; `task claim` is accepted only from a started, open session. Start it with `synthesist session start ghost`, or see open sessions with `synthesist session list`.
 error: invalid session ID '../main': must not contain path separators or '..'

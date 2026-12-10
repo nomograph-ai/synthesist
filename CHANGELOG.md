@@ -80,9 +80,8 @@ apply to new writes only: estates written by 3.0.0 stay readable, and
   A closed session can be started again.
 - **A name is added once.** `tree add` for an existing tree name and
   `spec add` for an existing spec are refused; 3.0.0 appended a second
-  live head. A closed tree keeps its name and cannot be re-added, so
-  closing a tree is now permanent. Escape hatch: none; use `spec update`,
-  or another name.
+  live head. A closed tree keeps its name and cannot be re-added.
+  Escape hatch: none; use `spec update`, `tree reopen`, or another name.
 - **Dependencies are validated when written.** `task add --depends-on`
   and `task update --depends-on` refuse an id that does not exist in the
   spec, the task's own id, and any edge that would close a cycle (the
@@ -130,6 +129,12 @@ apply to new writes only: estates written by 3.0.0 stay readable, and
 
 - `task claim --approved-by <name>`, `task done --verify-timeout
   <seconds>` and `task reset --owned-by <session>`.
+- `tree reopen <name>` reopens a closed tree. A closed tree accepts no
+  new specs or tasks, and until now nothing could undo a close.
+- Duplicate live heads can be collapsed. `spec update` on a spec that
+  was added more than once starts from the newest head, supersedes all
+  of them, and reports `collapsed_heads`. An extra tree head is closed
+  with `tree close <name> --start-id <id>`; `check` prints the command.
 - `task show` and `task list` print `owner`, `acceptance`, `wait_reason`,
   `failure_note`, `reset_reason`, `gate_approved_by` and
   `verify_skipped`; `spec show` prints `agree_snapshot`.

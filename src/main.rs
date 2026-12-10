@@ -393,6 +393,7 @@ fn command_path(cmd: &cli::Command) -> (&str, &str) {
                 cli::TreeCmd::List { .. } => "list",
                 cli::TreeCmd::Show { .. } => "show",
                 cli::TreeCmd::Close { .. } => "close",
+                cli::TreeCmd::Reopen { .. } => "reopen",
             },
         ),
         cli::Command::Spec { cmd } => (
