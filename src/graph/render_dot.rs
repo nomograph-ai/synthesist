@@ -34,6 +34,14 @@ pub fn quote(s: &str) -> String {
     out
 }
 
+/// Quote a string Graphviz displays (a label or tooltip). As [`quote`],
+/// with `&` written `&amp;`: Graphviz decodes HTML entities in ordinary
+/// labels, so claim text such as `&lt;` would otherwise be drawn as `<`.
+/// Not for ids, which Graphviz compares without decoding.
+pub fn quote_text(s: &str) -> String {
+    quote(&s.replace('&', "&amp;"))
+}
+
 /// `(shape, style, fillcolor, color, penwidth)` for a task status.
 fn status_attrs(
     status: &str,
@@ -104,8 +112,8 @@ fn task_stmt(t: &TaskNode) -> String {
     format!(
         "{} [label={}, tooltip={}, {attrs}];",
         quote(&t.id),
-        quote(&lines.join("\n")),
-        quote(&tooltip)
+        quote_text(&lines.join("\n")),
+        quote_text(&tooltip)
     )
 }
 
@@ -119,7 +127,7 @@ fn ghost_stmt(g: &GhostNode) -> String {
     format!(
         "{} [label={}, shape=box, style=\"rounded,dashed\", color=\"#999999\", fontcolor=\"#777777\"];",
         quote(&g.id),
-        quote(&format!("{task_id}\n({why})"))
+        quote_text(&format!("{task_id}\n({why})"))
     )
 }
 
@@ -149,7 +157,7 @@ fn spec_stmt(s: &SpecNode) -> String {
     format!(
         "{} [label={}, shape=folder, style={}, color=\"#666666\"];",
         quote(&s.id),
-        quote(&lines.join("\n")),
+        quote_text(&lines.join("\n")),
         quote(style)
     )
 }
@@ -206,7 +214,7 @@ pub fn render(doc: &Document) -> String {
     let _ = writeln!(
         out,
         "  graph [rankdir=LR, compound=true, newrank=true, fontname=\"Helvetica\", label={}, labelloc=t];",
-        quote(&format!(
+        quote_text(&format!(
             "synthesist graph · generated {}",
             doc.generated_at
         ))
@@ -231,7 +239,7 @@ pub fn render(doc: &Document) -> String {
         let _ = writeln!(
             out,
             "    label={}; style=\"rounded{}\"; color=\"#444444\"; fontsize=14;",
-            quote(&tlabel),
+            quote_text(&tlabel),
             if t.implicit { ",dashed" } else { "" }
         );
         let specs = kids.get(t.id.as_str()).cloned().unwrap_or_default();
@@ -263,7 +271,7 @@ pub fn render(doc: &Document) -> String {
                     Node::Discovery(d) => format!(
                         "{} [label={}, shape=note, style=filled, fillcolor=\"#fffbe6\", color=\"#b8a24a\"];",
                         quote(&d.id),
-                        quote(&format!(
+                        quote_text(&format!(
                             "finding{}\n{}",
                             d.date
                                 .as_deref()
@@ -329,6 +337,39 @@ mod tests {
         assert_eq!(quote("x\ny\tz"), r#""x\ny z""#);
         assert_eq!(quote("café ✓"), "\"café ✓\"");
         assert_eq!(quote("\\"), r#""\\""#);
+    }
+
+    /// Graphviz decodes HTML entities in ordinary labels (checked against
+    /// Graphviz 12.2.1: `&lt;b&gt; &#65; &amp;` is drawn `<b> A &`), so
+    /// displayed text escapes `&`. Ids are compared undecoded and keep it.
+    #[test]
+    fn displayed_text_escapes_ampersand_and_ids_do_not() {
+        assert_eq!(quote_text("a &lt; b & c"), r#""a &amp;lt; b &amp; c""#);
+        assert_eq!(quote_text(r#"x"y\z"#), quote(r#"x"y\z"#));
+        let mut doc = fixtures::doc();
+        for n in &mut doc.nodes {
+            if let Node::Task(t) = n
+                && t.id == "task:tr/s/t2"
+            {
+                t.id = "task:tr/s/t&2".to_string();
+                t.label = "say &amp; not &lt;b&gt;".to_string();
+            }
+        }
+        let dot = render(&doc);
+        assert_well_formed(&dot);
+        let line = dot
+            .lines()
+            .find(|l| l.trim_start().starts_with(r#""task:tr/s/t&2" ["#))
+            .expect("id keeps its bare ampersand");
+        // In the label (followed by the status line) and in the tooltip.
+        assert!(
+            line.contains(r"say &amp;amp; not &amp;lt;b&amp;gt;\n"),
+            "{line}"
+        );
+        assert!(
+            line.contains(r#"say &amp;amp; not &amp;lt;b&amp;gt;", shape="#),
+            "{line}"
+        );
     }
 
     #[test]
