@@ -375,7 +375,7 @@ fn test_legacy_v1_db_blocks_writes() {
     std::fs::create_dir_all(tmp.path().join(".synth")).unwrap();
     std::fs::write(tmp.path().join(".synth/main.db"), b"fake").unwrap();
 
-    // session start is a write that goes through discover_from; should
+    // session start is a write that goes through the estate lookup; should
     // bail the same way.
     synth(&tmp)
         .args(["session", "start", "s1"])
@@ -2930,6 +2930,98 @@ fn test_gate_refusal_tells_the_agent_to_ask() {
 // Every legacy state has a way out (enforcement t23)
 // -----------------------------------------------------------------------------
 
+/// Only `init` creates an estate. Every other command, run where there
+/// is none, leaves the directory as it found it; those that need an
+/// estate fail and say how to get one.
+#[test]
+fn test_only_init_creates_an_estate() {
+    let needs_an_estate: &[&[&str]] = &[
+        &["status"],
+        &["check"],
+        &["conflicts"],
+        &["export"],
+        &["tree", "list"],
+        &["spec", "list", "k"],
+        &["task", "list", "k/s"],
+        &["task", "ready", "k/s"],
+        &["discovery", "list", "k/s"],
+        &["outcome", "list", "k/s"],
+        &["campaign", "list", "k"],
+        &["session", "list"],
+        &["session", "start", "s1"],
+        &["--session", "s1", "phase", "show"],
+        &["--session", "s1", "phase", "set", "plan"],
+        &["--session", "s1", "tree", "add", "k"],
+        &["--session", "s1", "task", "add", "k/s", "work"],
+        &["overlay", "run", "plan-at-risk"],
+        &["graph"],
+    ];
+    for args in needs_an_estate {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = synth(&tmp)
+            .env_remove("SYNTHESIST_MANIFEST")
+            .args(*args)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{args:?} should fail");
+        assert!(
+            err.contains("no synthesist estate found") && err.contains("`synthesist init`"),
+            "{args:?}: {err}"
+        );
+        assert_eq!(
+            std::fs::read_dir(tmp.path()).unwrap().count(),
+            0,
+            "{args:?} created something"
+        );
+    }
+    // These answer without an estate, and create nothing either.
+    let needs_none: &[&[&str]] = &[
+        &["overlay", "list"],
+        &["surface", "list"],
+        &["migrate", "list"],
+        &["migrate", "status"],
+        &["skill"],
+        &["version", "--offline"],
+    ];
+    for args in needs_none {
+        let tmp = tempfile::tempdir().unwrap();
+        synth(&tmp)
+            .env_remove("SYNTHESIST_MANIFEST")
+            .args(*args)
+            .assert()
+            .success();
+        assert_eq!(
+            std::fs::read_dir(tmp.path()).unwrap().count(),
+            0,
+            "{args:?} created something"
+        );
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    synth(&tmp).args(["init"]).assert().success();
+    assert!(tmp.path().join("claims").is_dir());
+    synth(&tmp)
+        .args(["session", "start", "s1"])
+        .assert()
+        .success();
+}
+
+/// `overlay run` finds the estate `SYNTHESIST_DIR` names, like every
+/// other command; it used to look at `--data-dir` and the cwd only.
+#[test]
+fn test_overlay_run_honours_synthesist_dir() {
+    let estate = estate_in_plan();
+    let elsewhere = tempfile::tempdir().unwrap();
+    synth(&elsewhere)
+        .env("SYNTHESIST_DIR", estate.path())
+        .args(["overlay", "run", "plan-at-risk"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"count\""));
+    assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+}
+
 /// `tree add --status` is stored, not just echoed: a tree added as
 /// closed is closed, and `tree add` prints the status it stored.
 #[test]
@@ -3784,21 +3876,6 @@ mod graph {
             0,
             "graph creates nothing at all in an empty directory"
         );
-    }
-
-    /// Scope guard: only `graph` uses the non-creating estate lookup
-    /// before dispatch. Other commands keep the lookup that initialises
-    /// `claims/` when none exists, which `overlay run` relies on in a
-    /// fresh directory.
-    #[test]
-    fn non_graph_commands_keep_the_creating_pre_dispatch_lookup() {
-        let tmp = tempfile::tempdir().unwrap();
-        synth(&tmp)
-            .env_remove("SYNTHESIST_MANIFEST")
-            .args(["overlay", "run", "plan-at-risk"])
-            .assert()
-            .success();
-        assert!(tmp.path().join("claims").is_dir());
     }
 
     #[test]

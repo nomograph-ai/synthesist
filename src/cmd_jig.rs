@@ -172,7 +172,7 @@ fn cmd_run(scenario_name: &str, manifest_name: &str) -> Result<()> {
 
     // Locate (or create) the _jig output directory.
     // Walk up from cwd to find claims/, then place _jig inside.
-    let claims_dir = find_claims_dir()?;
+    let claims_dir = crate::store::find_claims_dir()?;
     let jig_dir = claims_dir.join("_jig");
     fs::create_dir_all(&jig_dir)
         .with_context(|| format!("creating jig output dir {}", jig_dir.display()))?;
@@ -400,11 +400,10 @@ fn csv_escape(s: &str) -> String {
     }
 }
 
-/// Like `find_claims_dir` but returns `None` instead of an error when the
-/// directory cannot be found. Used by aggregate so that running from outside
+/// The estate's `claims/`, or `None` when there is no estate. Used by aggregate so that running from outside
 /// a workspace produces an empty table rather than an error.
 fn find_claims_dir_opt() -> Option<PathBuf> {
-    find_claims_dir().ok()
+    crate::store::find_claims_dir().ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -456,21 +455,6 @@ fn find_jig_scenarios_dir() -> Result<PathBuf> {
 /// Returns the `surface/` path.
 fn find_surface_dir() -> Result<PathBuf> {
     find_ancestor_dir("surface")
-}
-
-/// Walk parent directories from cwd until a directory containing `claims/`
-/// is found. Returns the `claims/` path.
-///
-/// Used to determine where to write `claims/_jig/`.
-fn find_claims_dir() -> Result<PathBuf> {
-    // If SYNTHESIST_DIR is set, use it directly -- same convention as Store::discover.
-    if let Ok(dir) = std::env::var("SYNTHESIST_DIR") {
-        let p = PathBuf::from(&dir).join("claims");
-        if p.exists() {
-            return Ok(p);
-        }
-    }
-    find_ancestor_dir("claims")
 }
 
 /// Walk from cwd upward until a directory `<name>` is found as a direct

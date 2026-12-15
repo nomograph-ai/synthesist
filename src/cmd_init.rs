@@ -48,11 +48,12 @@ pub fn cmd_init() -> Result<()> {
 
 /// Resolve the directory that should CONTAIN `claims/` for `init`.
 ///
-/// Mirrors the `SynthStore::discover` precedence: a non-empty
+/// Mirrors the `store::find_claims_dir` precedence: a non-empty
 /// `SYNTHESIST_DIR` (which `main.rs` sets from `--data-dir`) wins,
-/// otherwise the current working directory. Unlike `discover_from`,
-/// this never walks up to an ancestor -- init must materialize the
-/// estate at exactly the requested root.
+/// otherwise the current working directory. Unlike that lookup, this
+/// never walks up to an ancestor -- init must materialize the estate at
+/// exactly the requested root. `init` is the only command that creates
+/// one.
 fn init_root() -> Result<std::path::PathBuf> {
     if let Ok(raw) = std::env::var("SYNTHESIST_DIR")
         && !raw.is_empty()

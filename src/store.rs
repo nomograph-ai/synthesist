@@ -191,14 +191,13 @@ fn explicit_claims_dir(dir: &Path) -> Result<PathBuf> {
     Ok(claims)
 }
 
-/// Locate an existing `claims/` directory WITHOUT creating one and
-/// without opening the gamma index.
+/// Locate the estate's `claims/` directory: the one lookup every command
+/// uses. `SYNTHESIST_DIR` (which `--data-dir` sets) wins; otherwise the
+/// nearest `claims/` at or above the cwd.
 ///
-/// Same resolution order as [`SynthStore::discover`]: `SYNTHESIST_DIR`
-/// (which `--data-dir` sets), then a walk up from the cwd. Where
-/// `discover` falls back to initialising `claims/`, this fails with a
-/// prescriptive error, so `graph` (and the surface lookup in `main`
-/// when the command is `graph`) never mutates the filesystem.
+/// Only `synthesist init` creates an estate. When there is none this
+/// fails with an error that says so; it never creates one, and it does
+/// not open the gamma index.
 pub fn find_claims_dir() -> Result<PathBuf> {
     if let Ok(raw) = std::env::var("SYNTHESIST_DIR")
         && !raw.is_empty()
@@ -206,7 +205,12 @@ pub fn find_claims_dir() -> Result<PathBuf> {
         return explicit_claims_dir(Path::new(&raw));
     }
     let cwd = std::env::current_dir().context("cwd")?;
-    let mut cur = cwd.clone();
+    find_claims_dir_from(&cwd)
+}
+
+/// [`find_claims_dir`] without the override: walk up from `start`.
+fn find_claims_dir_from(start: &Path) -> Result<PathBuf> {
+    let mut cur = start.to_path_buf();
     loop {
         let candidate = cur.join(CLAIMS_DIR);
         if candidate.is_dir() {
@@ -216,13 +220,13 @@ pub fn find_claims_dir() -> Result<PathBuf> {
             break;
         }
     }
-    if let Some(legacy) = find_legacy_v1_db(&cwd) {
+    if let Some(legacy) = find_legacy_v1_db(start) {
         return Err(legacy_migration_error(&legacy));
     }
     bail!(
         "no synthesist estate found: no `{CLAIMS_DIR}/` directory in `{}` or any parent. \
          Run `synthesist init` to create one, or pass `--data-dir <dir containing {CLAIMS_DIR}/>`.",
-        cwd.display()
+        start.display()
     )
 }
 
@@ -245,16 +249,10 @@ pub fn find_estate_root() -> Result<PathBuf> {
         return Ok(dir.to_path_buf());
     }
     let cwd = std::env::current_dir().context("cwd")?;
-    let mut cur = cwd.clone();
-    loop {
-        if cur.join(CLAIMS_DIR).is_dir() {
-            return Ok(cur);
-        }
-        if !cur.pop() {
-            break;
-        }
-    }
-    Ok(cwd)
+    Ok(match find_claims_dir_from(&cwd) {
+        Ok(claims) => claims.parent().map(Path::to_path_buf).unwrap_or(cwd),
+        Err(_) => cwd,
+    })
 }
 
 /// v3 claim id type. Identical to the substrate's `ClaimId` (an
@@ -290,50 +288,15 @@ impl SynthStore {
 
 #[allow(dead_code)]
 impl SynthStore {
-    /// Discover from `SYNTHESIST_DIR` env var or cwd walk-up.
+    /// Open the estate [`find_claims_dir`] finds. Fails when there is
+    /// none: only `synthesist init` creates one.
+    //
+    // The directory may be v3 (per-asserter logs) or v2 (legacy
+    // genesis.amc), since `migrate` still has to read a v2 estate to
+    // convert it. v2 files do not populate the index, so a pure v2
+    // estate reads as empty until migrated.
     pub fn discover() -> Result<Self> {
-        if let Ok(raw) = std::env::var("SYNTHESIST_DIR")
-            && !raw.is_empty()
-        {
-            return Self::open_explicit(Path::new(&raw));
-        }
-        let cwd = std::env::current_dir().context("cwd")?;
-        Self::discover_from(&cwd)
-    }
-
-    /// Open the store at an explicit path (`SYNTHESIST_DIR` / `--data-dir`).
-    ///
-    /// The path names the directory CONTAINING `claims/`. Fails loudly
-    /// if `claims/` is missing -- silent fallback to `init_at` would
-    /// mask a misconfigured path.
-    fn open_explicit(dir: &Path) -> Result<Self> {
-        Self::open_at(&explicit_claims_dir(dir)?)
-    }
-
-    /// Walk up from `start` looking for a `claims/` directory, opening
-    /// the first hit. Falls back to `init_at(start/claims)` if none
-    /// found (and there's no v1 legacy db to bail on).
-    pub fn discover_from(start: &Path) -> Result<Self> {
-        let mut cur = start.to_path_buf();
-        loop {
-            let candidate = cur.join(CLAIMS_DIR);
-            // Accept either v3 (a directory with any per-asserter logs)
-            // or v2 (legacy genesis.amc) since the migration tool may
-            // still need to read a v2-shaped estate to convert it. The
-            // runtime read path goes through the gamma index either way
-            // -- v2 genesis.amc files don't populate the index, so a
-            // pure-v2 estate just renders as empty until migrated.
-            if candidate.is_dir() {
-                return Self::open_at(&candidate);
-            }
-            if !cur.pop() {
-                break;
-            }
-        }
-        if let Some(legacy) = find_legacy_v1_db(start) {
-            return Err(legacy_migration_error(&legacy));
-        }
-        Self::init_at(&start.join(CLAIMS_DIR))
+        Self::open_at(&find_claims_dir()?)
     }
 
     /// Discover and scope the asserter with an optional session id.
