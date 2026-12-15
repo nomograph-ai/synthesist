@@ -156,10 +156,9 @@ pub fn gamma_view_path(claims_dir: &Path) -> PathBuf {
     claims_dir.join(GAMMA_VIEW_DIR)
 }
 
-/// Resolve the `claims/` directory under an explicit data dir
-/// (`SYNTHESIST_DIR` / `--data-dir`). Fails loudly if the dir or its
-/// `claims/` child is missing. Pure lookup: creates nothing.
-fn explicit_claims_dir(dir: &Path) -> Result<PathBuf> {
+/// Check that an explicit data dir (`SYNTHESIST_DIR` / `--data-dir`)
+/// exists and is a directory.
+fn require_explicit_dir(dir: &Path) -> Result<()> {
     if !dir.exists() {
         bail!(
             "SYNTHESIST_DIR / --data-dir points at `{}` which does not exist",
@@ -172,6 +171,14 @@ fn explicit_claims_dir(dir: &Path) -> Result<PathBuf> {
             dir.display()
         );
     }
+    Ok(())
+}
+
+/// Resolve the `claims/` directory under an explicit data dir
+/// (`SYNTHESIST_DIR` / `--data-dir`). Fails loudly if the dir or its
+/// `claims/` child is missing. Pure lookup: creates nothing.
+fn explicit_claims_dir(dir: &Path) -> Result<PathBuf> {
+    require_explicit_dir(dir)?;
     let claims = dir.join(CLAIMS_DIR);
     if !claims.is_dir() {
         return Err(anyhow!(
@@ -217,6 +224,37 @@ pub fn find_claims_dir() -> Result<PathBuf> {
          Run `synthesist init` to create one, or pass `--data-dir <dir containing {CLAIMS_DIR}/>`.",
         cwd.display()
     )
+}
+
+/// Locate the directory that contains (or would contain) `claims/`, for
+/// commands that work on the estate's files directly instead of through
+/// the store (`migrate`).
+///
+/// Same resolution order as [`find_claims_dir`]: `SYNTHESIST_DIR` (which
+/// `--data-dir` sets), then a walk up from the cwd. An explicit directory
+/// must exist but need not hold `claims/` yet. With no override and no
+/// `claims/` in the cwd or any parent, the cwd is returned, so a store
+/// that does not exist yet is reported as such. Pure lookup: creates
+/// nothing.
+pub fn find_estate_root() -> Result<PathBuf> {
+    if let Ok(raw) = std::env::var("SYNTHESIST_DIR")
+        && !raw.is_empty()
+    {
+        let dir = Path::new(&raw);
+        require_explicit_dir(dir)?;
+        return Ok(dir.to_path_buf());
+    }
+    let cwd = std::env::current_dir().context("cwd")?;
+    let mut cur = cwd.clone();
+    loop {
+        if cur.join(CLAIMS_DIR).is_dir() {
+            return Ok(cur);
+        }
+        if !cur.pop() {
+            break;
+        }
+    }
+    Ok(cwd)
 }
 
 /// v3 claim id type. Identical to the substrate's `ClaimId` (an
