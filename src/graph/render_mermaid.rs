@@ -61,15 +61,74 @@ impl Ids {
     }
 }
 
-/// Escape text for a quoted Mermaid label. Characters that could close
-/// the quote, start an entity, start a `%%` comment or be read as markup
-/// become `#<code>;`; control characters become spaces.
+/// U+2060 WORD JOINER as a Mermaid entity: invisible, zero width, and
+/// neither white space nor punctuation to a Markdown parser.
+const JOINER: &str = "#8288;";
+
+/// Does this line open a Markdown block (list, heading, quote, rule,
+/// setext underline)?
+fn opens_markdown_block(s: &str) -> bool {
+    let rest = s.trim_start_matches(|c: char| c.is_ascii_digit());
+    if rest.len() < s.len() {
+        return rest.starts_with(['.', ')']);
+    }
+    s.starts_with(['-', '+', '*', '#', '>', '='])
+}
+
+/// Escape one line of text for a quoted Mermaid label.
+///
+/// Characters that could close the quote, start an entity, start a `%%`
+/// comment or be read as markup become `#<code>;`; control characters
+/// become spaces. That is not enough, because Mermaid also interprets a
+/// label after decoding its entities, and scans whole source lines with
+/// regular expressions that ignore quotes. Each rule below was needed to
+/// get the text back unchanged from a real Mermaid (10.9.1, 11.4.1,
+/// 11.12.0 and 12.2.0):
+///
+/// - `direction TB` anywhere on a line is a direction statement, and a
+///   syntax error after a label: the `d` becomes an entity.
+/// - `$$..$$` is KaTeX math, `fa:fa-x` an icon, `\n` a line break, and
+///   `https://`, `www.`, `a@b.c` and `[a](b)` are links: a joiner splits
+///   them. So are Mermaid's own entity markers, `\u{fb02}\u{b0}` and `\u{b6}\u{df}`.
+/// - `style ..:..#40;` and `classDef ..:..#40;` lose a semicolon, which
+///   corrupts the last entity: such a colon becomes an entity.
+/// - Mermaid 11 reads labels as Markdown. A joiner stops a line from
+///   opening a block; backtick, `~` and `*` become lookalikes, since
+///   nothing else survives there. `_` pairs are left alone: 11 drops the
+///   markers but keeps the text.
 pub fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
+    if opens_markdown_block(s) {
+        out.push_str(JOINER);
+    }
+    for (i, c) in s.char_indices() {
+        let rest = &s[i + c.len_utf8()..];
         match c {
-            '"' | '#' | '<' | '>' | '&' | '`' | '\\' | '|' | '{' | '}' | '[' | ']' | '(' | ')'
-            | '%' => {
+            '`' => out.push('\u{02cb}'),
+            '~' => out.push('\u{223c}'),
+            '*' => out.push('\u{2217}'),
+            '\\' | '$' | '@' | '\u{fb02}' | '\u{b6}' => {
+                let _ = write!(out, "#{};{JOINER}", u32::from(c));
+            }
+            ':' if !rest.starts_with(' ') => {
+                let _ = write!(out, "#{};{JOINER}", u32::from(c));
+            }
+            '.' if s[..i].to_ascii_lowercase().ends_with("www") => {
+                out.push_str(JOINER);
+                out.push(c);
+            }
+            'd' | 'D'
+                if rest.len() > 8
+                    && rest.is_char_boundary(8)
+                    && rest[..8].eq_ignore_ascii_case("irection")
+                    && rest[8..].starts_with(char::is_whitespace) =>
+            {
+                let _ = write!(out, "#{};", u32::from(c));
+            }
+            ']' if rest.starts_with('(') => {
+                let _ = write!(out, "#{};{JOINER}", u32::from(c));
+            }
+            '"' | '#' | '<' | '>' | '&' | '|' | '{' | '}' | '[' | ']' | '(' | ')' | '%' => {
                 let _ = write!(out, "#{};", u32::from(c));
             }
             c if c.is_control() => out.push(' '),
@@ -349,10 +408,42 @@ mod tests {
         assert!(!out.contains("<script") && !out.contains("</script"));
         assert!(!out.contains("<img"));
         assert!(out.contains("#60;/script#62;"));
-        assert_eq!(escape("a\"b#c<d>&`|"), "a#34;b#35;c#60;d#62;#38;#96;#124;");
+        assert_eq!(escape("a\"b#c<d>&|"), "a#34;b#35;c#60;d#62;#38;#124;");
         assert_eq!(escape("x\ny"), "x y");
         // `%%` would start a comment and swallow the rest of the line.
         assert_eq!(escape("50%% done"), "50#37;#37; done");
+    }
+
+    /// Text that real Mermaid reinterpreted or refused, see [`escape`].
+    #[test]
+    fn text_mermaid_would_interpret_is_defused() {
+        for (text, want) in [
+            ("set direction TB", "set #100;irection TB"),
+            ("Direction\u{a0}LR", "#68;irection\u{a0}LR"),
+            ("directions", "directions"),
+            ("$$x$$", "#36;#8288;#36;#8288;x#36;#8288;#36;#8288;"),
+            ("fa:fa-car", "fa#58;#8288;fa-car"),
+            ("C:\\new", "C#58;#8288;#92;#8288;new"),
+            ("missing: no", "missing: no"),
+            ("ends:", "ends#58;#8288;"),
+            ("see www.a.b", "see www#8288;.a.b"),
+            ("me@a.b", "me#64;#8288;a.b"),
+            ("[a](b)", "#91;a#93;#8288;#40;b#41;"),
+            ("1. one", "#8288;1. one"),
+            ("12) one", "#8288;12#41; one"),
+            ("12 one", "12 one"),
+            ("- one", "#8288;- one"),
+            ("# one", "#8288;#35; one"),
+            ("a - b", "a - b"),
+            (
+                "run `x` ~y~ *z*",
+                "run \u{2cb}x\u{2cb} \u{223c}y\u{223c} \u{2217}z\u{2217}",
+            ),
+            ("\u{fb02}\u{b0}35", "#64258;#8288;\u{b0}35"),
+            ("\u{b6}\u{df}", "#182;#8288;\u{df}"),
+        ] {
+            assert_eq!(escape(text), want, "{text}");
+        }
     }
 
     #[test]
