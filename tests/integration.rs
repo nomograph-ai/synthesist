@@ -4713,9 +4713,7 @@ mod graph {
             "--reason",
             "not needed",
         ]);
-        s(&["phase", "set", "agree"]);
-        s(&["phase", "set", "execute"]);
-        s(&["task", "wait", "web/billing", "t1", "--reason", "vendor"]);
+        // `task update` is a plan change: accepted in PLAN and REPLAN only.
         s(&[
             "task",
             "update",
@@ -4724,6 +4722,9 @@ mod graph {
             "--summary",
             "renamed",
         ]);
+        s(&["phase", "set", "agree"]);
+        s(&["phase", "set", "execute"]);
+        s(&["task", "wait", "web/billing", "t1", "--reason", "vendor"]);
         s(&["task", "claim", "ops/deploy", "t1"]);
         s(&["task", "block", "ops/deploy", "t1"]);
         s(&["spec", "update", "web/billing", "--status", "draft"]);
