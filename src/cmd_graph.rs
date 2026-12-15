@@ -20,6 +20,9 @@ pub fn run(args: &GraphArgs) -> Result<()> {
     let claims_dir = find_claims_dir()?;
     let doc = crate::graph::project_dir(&claims_dir, &opts, filters_echo(args))?;
     let rendered = render::render(&doc, format)?;
+    if let Some(warning) = render::size_warning(&doc, format) {
+        eprintln!("warning: {warning}");
+    }
     let Some(path) = &args.output else {
         println!("{rendered}");
         return Ok(());

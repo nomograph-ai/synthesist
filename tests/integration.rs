@@ -4252,6 +4252,46 @@ mod graph {
         assert!(mm.contains("classDef done"));
     }
 
+    /// A DOT selection too large to read warns on stderr and is still
+    /// written in full, so a pipe into another tool keeps working.
+    #[test]
+    fn format_dot_warns_about_very_large_selections() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut docs = vec![tree("a1", "p")];
+        for i in 0..501 {
+            docs.push(task(
+                &format!("c{i}"),
+                "p",
+                "s",
+                &format!("t{i}"),
+                "pending",
+                &[],
+            ));
+        }
+        write_log(tmp.path(), "user-local-test", &docs);
+        graph_cmd(tmp.path(), &["--format", "dot"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("\"task:p/s/t500\""))
+            .stdout(predicate::str::contains("warning").not())
+            .stderr(predicate::str::contains("501 task nodes"))
+            .stderr(predicate::str::contains("--spec"));
+        graph_cmd(
+            tmp.path(),
+            &[
+                "--format",
+                "dot",
+                "--search",
+                "t50",
+                "--search-mode",
+                "filter",
+            ],
+        )
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("task nodes").not());
+    }
+
     /// `--search` shows its matches as text in dot and mermaid, not by
     /// colour. Filter mode marks nothing: the selection is the answer.
     #[test]

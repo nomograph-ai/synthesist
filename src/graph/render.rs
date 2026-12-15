@@ -43,6 +43,33 @@ pub fn render(doc: &Document, format: Format) -> Result<String> {
     }
 }
 
+/// How to select less, for every message about size. Name a new
+/// narrowing option here.
+pub(super) const NARROW: &str = "Narrow it with --spec <tree/spec>, --tree <name>, \
+     --task-status, --ready, --gated, --search <text> --search-mode filter, or --no-ghosts";
+
+/// Above this many task nodes a DOT drawing is too large to read:
+/// Graphviz still lays it out, so it is a warning and not a limit.
+pub const DOT_WARN_TASK_NODES: usize = 500;
+
+/// Task nodes in the document, ghosts included: each is drawn.
+pub(super) fn task_nodes(doc: &Document) -> usize {
+    doc.nodes.iter().filter(|n| n.kind() == "task").count()
+}
+
+/// A warning for stderr when `format` will render `doc` but a person
+/// will hardly be able to read the drawing.
+pub fn size_warning(doc: &Document, format: Format) -> Option<String> {
+    let n = task_nodes(doc);
+    (format == Format::Dot && n > DOT_WARN_TASK_NODES).then(|| {
+        format!(
+            "this selection has {n} task nodes (ghosts included); above {DOT_WARN_TASK_NODES}, \
+             a drawing made from --format dot is usually too large to read. {NARROW}; or use \
+             --format html"
+        )
+    })
+}
+
 /// The text that marks a `--search` match in the text formats, naming the
 /// matched fields since the diagram may not show them. `None` for a node
 /// that does not match, and in `--search-mode filter`, where the
@@ -53,6 +80,23 @@ pub(super) fn match_mark(doc: &Document, matched: Option<&Match>) -> Option<Stri
         return None;
     }
     Some(format!("★ match: {}", shorten(&m.fields.join(", "), 40)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_dot_above_the_threshold_warns() {
+        let at = fixtures::wide(DOT_WARN_TASK_NODES);
+        let over = fixtures::wide(DOT_WARN_TASK_NODES + 1);
+        assert_eq!(size_warning(&at, Format::Dot), None);
+        for f in [Format::Json, Format::Html, Format::Mermaid] {
+            assert_eq!(size_warning(&over, f), None, "{f:?}");
+        }
+        let w = size_warning(&over, Format::Dot).unwrap();
+        assert!(w.contains("501 task nodes") && w.contains(NARROW), "{w}");
+    }
 }
 
 /// Small hand-built documents for the renderer unit tests.

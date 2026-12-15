@@ -251,8 +251,8 @@ pub struct GraphArgs {
     #[arg(long)]
     pub no_ghosts: bool,
     /// Output format, to stdout: json (the document), html (one
-    /// self-contained offline page; implies --detail), dot (Graphviz),
-    /// mermaid (refuses more than 100 task nodes).
+    /// self-contained offline page; implies --detail), dot (Graphviz;
+    /// warns above 500 task nodes), mermaid (refuses more than 100).
     #[arg(long, default_value = "json", value_parser = ["json", "html", "dot", "mermaid"])]
     pub format: String,
     /// Write the rendering to FILE instead of stdout; stdout then gets

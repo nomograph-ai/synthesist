@@ -19,7 +19,7 @@ use anyhow::{Result, bail};
 
 use super::labels::{shorten, status_glyph, status_word, wrap};
 use super::model::{Document, Node};
-use super::render::match_mark;
+use super::render::{NARROW, match_mark, task_nodes};
 
 pub const MAX_TASK_NODES: usize = 100;
 
@@ -184,14 +184,12 @@ const CLASS_DEFS: &str = "  classDef pending fill:#ffffff,stroke:#555555,color:#
 ";
 
 pub fn render(doc: &Document) -> Result<String> {
-    let task_nodes = doc.nodes.iter().filter(|n| n.kind() == "task").count();
-    if task_nodes > MAX_TASK_NODES {
+    let n = task_nodes(doc);
+    if n > MAX_TASK_NODES {
         bail!(
             "--format mermaid is limited to {MAX_TASK_NODES} task nodes (GitLab and GitHub \
-             refuse larger diagrams); this selection has {task_nodes} (ghosts included). \
-             Narrow it with --spec <tree/spec>, --tree <name>, --task-status, --ready, \
-             --gated, --search <text> --search-mode filter, or --no-ghosts; or use \
-             --format html or --format dot for large graphs"
+             refuse larger diagrams); this selection has {n} (ghosts included). \
+             {NARROW}; or use --format html or --format dot for large graphs"
         );
     }
     let mut ids = Ids::default();
