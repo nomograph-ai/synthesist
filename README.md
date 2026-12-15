@@ -284,8 +284,13 @@ directly, never opens the gamma index, and writes nothing.
 a left-to-right Layered DAG, with search, filters and a detail panel):
 `synthesist graph --format html -o graph.html --open` (`-o` writes a
 file instead of stdout; `--open` hands it to the default browser). `--format dot` emits
-Graphviz and `--format mermaid` a Mermaid flowchart (at most 100 task
-nodes; narrow with `--spec` / `--tree`). There is no
+Graphviz (with a warning above 500 task nodes, where a drawing is
+usually too large to read) and `--format mermaid` a Mermaid flowchart
+(at most 100 task nodes); narrow either with `--spec` / `--tree`. In
+both, `--search` marks matching labels with `★ match`. The output is
+checked against Graphviz 12.2 and Mermaid 10.9, 11.4, 11.12 and 12.2;
+Mermaid 11 drops paired underscores from labels (`__init__` shows as
+`init`). There is no
 ad-hoc query subcommand: `synthesist sql` and
 `synthesist query --sparql` are retired along with the SQLite and
 Oxigraph runtimes.

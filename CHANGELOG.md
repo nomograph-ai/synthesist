@@ -214,9 +214,19 @@ command is refused, the error names the legal next step.
   hide-non-matches (findings counted separately), task- and
   spec-status filters, a detail panel, dark mode, and status shown by
   glyph and border style as well as colour. `--format dot` emits a
-  Graphviz `digraph` (cluster per tree and spec) and `--format mermaid`
-  a `flowchart LR`, refusing selections over 100 task nodes. Page
-  assets live in `assets/graph/` and are embedded at build time.
+  Graphviz `digraph` (cluster per tree and spec), warning on stderr
+  above 500 task nodes, and `--format mermaid` a `flowchart LR`,
+  refusing selections over 100. In both, `--search` adds
+  `★ match: <fields>` to matching labels. Page assets live in
+  `assets/graph/` and are embedded at build time.
+
+  The text formats are checked against the real tools: Graphviz 12.2 and
+  Mermaid 10.9.1, 11.4.1, 11.12.0 and 12.2.0. Names and summaries are
+  drawn as text even where the tool would interpret them (`direction TB`,
+  `$$..$$`, `fa:` icons, Markdown). To survive Mermaid 11, backtick, `~`
+  and `*` become lookalike characters; it still drops paired underscores.
+  The tests draw with `dot` and `mmdc` where those run, and skip
+  otherwise.
 
   Filters AND: `--search-mode filter` only narrows what the other
   filters kept, and requires `--search`. An explicit `--tree` /
