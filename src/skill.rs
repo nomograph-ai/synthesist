@@ -232,13 +232,18 @@ fn collect_app_keys(app: &clap::Command) -> Vec<String> {
 
 const ESTATE_SECTION: &str = "### Estate
 ```
-synthesist init                                  # creates the claims/ directory
+synthesist init                                  # creates the claims/ directory; the only command that does
 synthesist status                                # trees, task counts, ready tasks, sessions
 synthesist check                                 # integrity errors, plus warnings for history the current rules would refuse
 synthesist conflicts                             # list diamond conflicts (same prior superseded by >1 live successor)
 synthesist version                               # version + update check
 synthesist skill                                 # this file
-```";
+```
+A command that needs an estate and finds none fails with `no synthesist
+estate found`; it creates nothing. That usually means you are in the
+wrong directory: go to the project, or name its estate with
+`--data-dir <dir>` or `SYNTHESIST_DIR`. Run `init` only for a project
+that has no estate yet; a second `claims/` splits the record in two.";
 
 const TREES_SECTION: &str = r#"### Trees
 ```
@@ -679,13 +684,18 @@ adding it again is refused. Closing a tree is permanent.
 
 ### Estate
 ```
-synthesist init                                  # creates the claims/ directory
+synthesist init                                  # creates the claims/ directory; the only command that does
 synthesist status                                # trees, task counts, ready tasks, sessions
 synthesist check                                 # integrity errors, plus warnings for history the current rules would refuse
 synthesist conflicts                             # list diamond conflicts (same prior superseded by >1 live successor)
 synthesist version                               # version + update check
 synthesist skill                                 # this file
 ```
+A command that needs an estate and finds none fails with `no synthesist
+estate found`; it creates nothing. That usually means you are in the
+wrong directory: go to the project, or name its estate with
+`--data-dir <dir>` or `SYNTHESIST_DIR`. Run `init` only for a project
+that has no estate yet; a second `claims/` splits the record in two.
 
 ### Trees
 ```
