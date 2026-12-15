@@ -2930,6 +2930,73 @@ fn test_gate_refusal_tells_the_agent_to_ask() {
 // Every legacy state has a way out (enforcement t23)
 // -----------------------------------------------------------------------------
 
+/// `tree add --status` is stored, not just echoed: a tree added as
+/// closed is closed, and `tree add` prints the status it stored.
+#[test]
+fn test_tree_add_status_is_stored() {
+    let tmp = estate_in_plan();
+    let out = ok_json(&tmp, &["tree", "add", "old", "--status", "closed"]);
+    assert_eq!(out["status"], "closed");
+    let open = read_json(&tmp, &["tree", "list"]);
+    assert!(
+        open["trees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["name"] != "old"),
+        "a closed tree is hidden by default: {open}"
+    );
+    let all = read_json(&tmp, &["tree", "list", "--include-closed"]);
+    let old = all["trees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "old")
+        .expect("listed with --include-closed");
+    assert_eq!(old["status"], "closed");
+    let err = err_text(&tmp, &["spec", "add", "old/s", "--goal", "g"]);
+    assert!(err.contains("tree old is closed"), "{err}");
+    ok_json(&tmp, &["tree", "reopen", "old"]);
+    ok_json(&tmp, &["spec", "add", "old/s", "--goal", "g"]);
+
+    // The default and the explicit `active` are the same thing.
+    let a = ok_json(&tmp, &["tree", "add", "a"]);
+    let b = ok_json(&tmp, &["tree", "add", "b", "--status", "active"]);
+    assert_eq!(a["status"], "active");
+    assert_eq!(b["status"], "active");
+    let listed = read_json(&tmp, &["tree", "list"]);
+    for name in ["a", "b", "old"] {
+        let t = listed["trees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("{name} listed: {listed}"));
+        assert_eq!(t["status"], "active", "{name}");
+    }
+}
+
+/// A status the CLI does not know is refused instead of being echoed
+/// back while the tree is created as active.
+#[test]
+fn test_tree_add_refuses_an_unknown_status() {
+    let tmp = estate_in_plan();
+    let err = err_text(&tmp, &["tree", "add", "x", "--status", "archived"]);
+    assert!(
+        err.contains("archived") && err.contains("active") && err.contains("closed"),
+        "{err}"
+    );
+    let all = read_json(&tmp, &["tree", "list", "--include-closed"]);
+    assert!(
+        all["trees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["name"] != "x"),
+        "nothing was created: {all}"
+    );
+}
+
 /// A closed tree refuses new work and says how to reopen it; after
 /// `tree reopen` the same command is accepted.
 #[test]

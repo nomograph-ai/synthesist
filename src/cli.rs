@@ -325,8 +325,9 @@ pub enum TreeCmd {
         /// Human-readable description.
         #[arg(long, default_value = "")]
         description: String,
-        /// Tree status (e.g. "active" or "closed").
-        #[arg(long, default_value = "active")]
+        /// Tree status: `active` (the default) or `closed`. A closed
+        /// tree accepts no new specs or tasks until `tree reopen`.
+        #[arg(long, default_value = "active", value_parser = ["active", "closed"])]
         status: String,
     },
     /// List all trees in the estate. Hides closed trees by default.
