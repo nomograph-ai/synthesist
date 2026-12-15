@@ -6,7 +6,8 @@
 
 use anyhow::{Context, Result};
 
-use super::model::Document;
+use super::labels::shorten;
+use super::model::{Document, Match};
 use super::{render_dot, render_html, render_mermaid};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +41,18 @@ pub fn render(doc: &Document, format: Format) -> Result<String> {
         Format::Dot => Ok(render_dot::render(doc)),
         Format::Mermaid => render_mermaid::render(doc),
     }
+}
+
+/// The text that marks a `--search` match in the text formats, naming the
+/// matched fields since the diagram may not show them. `None` for a node
+/// that does not match, and in `--search-mode filter`, where the
+/// selection itself is the answer.
+pub(super) fn match_mark(doc: &Document, matched: Option<&Match>) -> Option<String> {
+    let m = matched.filter(|m| m.matched)?;
+    if doc.filters["search_mode"] == "filter" {
+        return None;
+    }
+    Some(format!("★ match: {}", shorten(&m.fields.join(", "), 40)))
 }
 
 /// Small hand-built documents for the renderer unit tests.

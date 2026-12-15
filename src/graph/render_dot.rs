@@ -15,6 +15,7 @@ use std::fmt::Write as _;
 
 use super::labels::{shorten, status_glyph, status_word, wrap};
 use super::model::{Document, Edge, GhostNode, Node, SpecNode, TaskNode};
+use super::render::match_mark;
 
 /// Quote and escape a DOT string: backslash and double quote escaped,
 /// newlines become `\n` line breaks, other control characters a space.
@@ -80,9 +81,9 @@ fn task_line(t: &TaskNode) -> String {
     s
 }
 
-fn task_stmt(t: &TaskNode) -> String {
+fn task_stmt(t: &TaskNode, mark: Option<String>) -> String {
     let (shape, style, fill, color, pen) = status_attrs(&t.status, t.ready);
-    let mut lines: Vec<String> = Vec::new();
+    let mut lines: Vec<String> = Vec::from_iter(mark);
     if t.gated {
         lines.push("⚑ HUMAN GATE".into());
     }
@@ -131,7 +132,7 @@ fn ghost_stmt(g: &GhostNode) -> String {
     )
 }
 
-fn spec_stmt(s: &SpecNode) -> String {
+fn spec_stmt(s: &SpecNode, mark: Option<String>) -> String {
     let state = s
         .effective_state
         .as_deref()
@@ -153,6 +154,7 @@ fn spec_stmt(s: &SpecNode) -> String {
     if s.conflict {
         lines.push("⚠ conflicting live heads".into());
     }
+    lines.extend(mark);
     let style = if s.implicit { "dashed" } else { "solid" };
     format!(
         "{} [label={}, shape=folder, style={}, color=\"#666666\"];",
@@ -235,6 +237,9 @@ pub fn render(doc: &Document) -> String {
         if t.duplicate {
             tlabel.push_str(" · ⚠ duplicate tree claims");
         }
+        if let Some(mark) = match_mark(doc, t.matched.as_ref()) {
+            let _ = write!(tlabel, " · {mark}");
+        }
         let _ = writeln!(out, "  subgraph \"cluster_{cluster}\" {{");
         let _ = writeln!(
             out,
@@ -259,20 +264,27 @@ pub fn render(doc: &Document) -> String {
                 "      label=\"\"; style=\"rounded{}\"; color=\"#aaaaaa\";",
                 if s.implicit { ",dashed" } else { "" }
             );
-            let _ = writeln!(out, "      {}", spec_stmt(s));
+            let _ = writeln!(
+                out,
+                "      {}",
+                spec_stmt(s, match_mark(doc, s.matched.as_ref()))
+            );
             for c in kids
                 .get(s.id.as_str())
                 .map(Vec::as_slice)
                 .unwrap_or_default()
             {
                 let stmt = match c {
-                    Node::Task(t) => task_stmt(t),
+                    Node::Task(t) => task_stmt(t, match_mark(doc, t.matched.as_ref())),
                     Node::Ghost(g) => ghost_stmt(g),
                     Node::Discovery(d) => format!(
                         "{} [label={}, shape=note, style=filled, fillcolor=\"#fffbe6\", color=\"#b8a24a\"];",
                         quote(&d.id),
                         quote_text(&format!(
-                            "finding{}\n{}",
+                            "{}finding{}\n{}",
+                            match_mark(doc, d.matched.as_ref())
+                                .map(|m| format!("{m}\n"))
+                                .unwrap_or_default(),
                             d.date
                                 .as_deref()
                                 .map(|x| format!(" {x}"))

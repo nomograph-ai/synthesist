@@ -232,7 +232,8 @@ pub struct GraphArgs {
     /// Only human-gated tasks.
     #[arg(long)]
     pub gated: bool,
-    /// Case-insensitive text search; adds a `match` field to every node.
+    /// Case-insensitive text search; adds a `match` field to every node,
+    /// and `★ match: <fields>` to matching labels in dot and mermaid.
     #[arg(long, value_name = "TEXT")]
     pub search: Option<String>,
     /// Needs --search. highlight (default): keep all nodes; filter: of

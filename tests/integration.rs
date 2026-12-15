@@ -4252,6 +4252,41 @@ mod graph {
         assert!(mm.contains("classDef done"));
     }
 
+    /// `--search` shows its matches as text in dot and mermaid, not by
+    /// colour. Filter mode marks nothing: the selection is the answer.
+    #[test]
+    fn search_matches_are_marked_in_dot_and_mermaid() {
+        let tmp = tempfile::tempdir().unwrap();
+        standard(tmp.path());
+        for format in ["dot", "mermaid"] {
+            let run =
+                |extra: &[&str]| graph_out(tmp.path(), &[&["--format", format], extra].concat());
+            assert!(!run(&[]).contains('★'), "{format}: no search, no mark");
+            assert!(!run(&["--search", "zzz"]).contains('★'), "{format}");
+
+            // Only t3's description says OAuth.
+            let out = run(&["--search", "oauth"]);
+            let marked: Vec<&str> = out.lines().filter(|l| l.contains('★')).collect();
+            assert_eq!(marked.len(), 1, "{format}: {marked:?}");
+            assert!(marked[0].contains("★ match") && marked[0].contains("description"));
+            assert!(marked[0].contains("t3"), "{format}: {marked:?}");
+
+            // Groups are marked too.
+            let spec = run(&["--search", "old"]);
+            assert!(
+                spec.lines()
+                    .any(|l| l.contains("spec old") && l.contains('★')),
+                "{format}: {spec}"
+            );
+
+            let filtered = run(&["--search", "oauth", "--search-mode", "filter"]);
+            assert!(
+                filtered.contains("t3") && !filtered.contains('★'),
+                "{format}"
+            );
+        }
+    }
+
     #[test]
     fn format_mermaid_refuses_large_selections() {
         let tmp = tempfile::tempdir().unwrap();

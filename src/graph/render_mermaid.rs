@@ -19,6 +19,7 @@ use anyhow::{Result, bail};
 
 use super::labels::{shorten, status_glyph, status_word, wrap};
 use super::model::{Document, Node};
+use super::render::match_mark;
 
 pub const MAX_TASK_NODES: usize = 100;
 
@@ -221,6 +222,9 @@ pub fn render(doc: &Document) -> Result<String> {
         if t.duplicate {
             title.push_str(" ⚠ duplicate tree claims");
         }
+        if let Some(mark) = match_mark(doc, t.matched.as_ref()) {
+            let _ = write!(title, " · {mark}");
+        }
         let _ = writeln!(out, "  subgraph {}[\"{}\"]", ids.get(&t.id), escape(&title));
         out.push_str("    direction LR\n");
         let specs = kids.get(t.id.as_str()).cloned().unwrap_or_default();
@@ -251,6 +255,9 @@ pub fn render(doc: &Document) -> Result<String> {
             if s.conflict {
                 title.push_str(" · ⚠ conflict");
             }
+            if let Some(mark) = match_mark(doc, s.matched.as_ref()) {
+                let _ = write!(title, " · {mark}");
+            }
             let _ = writeln!(
                 out,
                 "    subgraph {}[\"{}\"]",
@@ -271,7 +278,7 @@ pub fn render(doc: &Document) -> Result<String> {
             for c in members {
                 match c {
                     Node::Task(t) => {
-                        let mut lines = Vec::new();
+                        let mut lines = Vec::from_iter(match_mark(doc, t.matched.as_ref()));
                         if t.gated {
                             lines.push("⚑ HUMAN GATE".to_string());
                         }
@@ -325,13 +332,14 @@ pub fn render(doc: &Document) -> Result<String> {
                         classes.push((mid, "ghost"));
                     }
                     Node::Discovery(d) => {
-                        let mut lines = vec![format!(
+                        let mut lines = Vec::from_iter(match_mark(doc, d.matched.as_ref()));
+                        lines.push(format!(
                             "finding{}",
                             d.date
                                 .as_deref()
                                 .map(|x| format!(" {x}"))
                                 .unwrap_or_default()
-                        )];
+                        ));
                         lines.extend(wrap(&d.label, 30, 2));
                         let mid = ids.get(&d.id);
                         let _ = writeln!(out, "      {mid}>\"{}\"]", label(&lines));
