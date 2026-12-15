@@ -146,6 +146,15 @@ fn label(lines: &[String]) -> String {
         .join("<br/>")
 }
 
+/// Draw a stand-in inside an empty group and return its id. Mermaid gives
+/// a subgraph without nodes no size, so the titles of neighbouring empty
+/// groups are drawn on top of each other.
+fn placeholder(out: &mut String, ids: &mut Ids, group: &str, text: &str) -> String {
+    let mid = ids.get(&format!("empty:{group}"));
+    let _ = writeln!(out, "      {mid}[\"{}\"]", escape(text));
+    mid
+}
+
 /// Node shape by task status: `(open, close)` around the quoted label.
 fn shape(status: &str) -> (&'static str, &'static str) {
     match status {
@@ -170,6 +179,7 @@ const CLASS_DEFS: &str = "  classDef pending fill:#ffffff,stroke:#555555,color:#
   classDef ghost fill:none,stroke:#999999,stroke-dasharray:5 5,color:#777777
   classDef discovery fill:#fffbe6,stroke:#b8a24a,color:#111111
   classDef spec fill:none,stroke:#666666
+  classDef empty fill:none,stroke:none,color:#777777
 ";
 
 pub fn render(doc: &Document) -> Result<String> {
@@ -213,7 +223,14 @@ pub fn render(doc: &Document) -> Result<String> {
         }
         let _ = writeln!(out, "  subgraph {}[\"{}\"]", ids.get(&t.id), escape(&title));
         out.push_str("    direction LR\n");
-        for sn in kids.get(t.id.as_str()).cloned().unwrap_or_default() {
+        let specs = kids.get(t.id.as_str()).cloned().unwrap_or_default();
+        if specs.is_empty() {
+            classes.push((
+                placeholder(&mut out, &mut ids, &t.id, "(no specs selected)"),
+                "empty",
+            ));
+        }
+        for sn in specs {
             let Node::Spec(s) = sn else { continue };
             let state = s
                 .effective_state
@@ -241,11 +258,17 @@ pub fn render(doc: &Document) -> Result<String> {
                 escape(&title)
             );
             out.push_str("      direction LR\n");
-            for c in kids
+            let members = kids
                 .get(s.id.as_str())
                 .map(Vec::as_slice)
-                .unwrap_or_default()
-            {
+                .unwrap_or_default();
+            if members.is_empty() {
+                classes.push((
+                    placeholder(&mut out, &mut ids, &s.id, "(no tasks selected)"),
+                    "empty",
+                ));
+            }
+            for c in members {
                 match c {
                     Node::Task(t) => {
                         let mut lines = Vec::new();
@@ -477,6 +500,31 @@ mod tests {
             let name = l.rsplit(' ').next().unwrap();
             assert!(out.contains(&format!("classDef {name} ")), "{l}");
         }
+    }
+
+    /// Every group holds a node: see [`placeholder`].
+    #[test]
+    fn empty_groups_get_a_placeholder() {
+        let mut doc = fixtures::doc();
+        doc.edges.clear();
+        doc.nodes
+            .retain(|n| matches!(n, Node::Tree(_) | Node::Spec(_)));
+        let specs = doc.nodes.iter().filter(|n| n.kind() == "spec").count();
+        let out = render(&doc).unwrap();
+        assert!(specs > 0);
+        assert_eq!(out.matches("no tasks selected").count(), specs, "{out}");
+
+        doc.nodes.retain(|n| matches!(n, Node::Tree(_)));
+        let out = render(&doc).unwrap();
+        assert_eq!(
+            out.matches("no specs selected").count(),
+            doc.nodes.len(),
+            "{out}"
+        );
+        assert!(out.lines().any(|l| l.ends_with(" empty")), "{out}");
+        // A group with members gets none.
+        let full = render(&fixtures::wide(3)).unwrap();
+        assert!(!full.contains("selected"), "{full}");
     }
 
     #[test]
