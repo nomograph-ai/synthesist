@@ -5,6 +5,7 @@ mod cmd_campaign;
 mod cmd_conflicts;
 mod cmd_discovery;
 mod cmd_export;
+mod cmd_graph;
 mod cmd_import;
 mod cmd_init;
 mod cmd_jig;
@@ -18,6 +19,7 @@ mod cmd_surface;
 mod cmd_task;
 mod cmd_tree;
 mod dep_rules;
+mod graph;
 mod history_check;
 mod integrity;
 mod link_rules;
@@ -107,9 +109,18 @@ fn run(cli: cli::Cli) -> anyhow::Result<()> {
         // which simply skips the sticky layer). `active_manifest` returns
         // `None` when no surface is configured -- in that case we filter
         // nothing.
-        let claims_dir = store::SynthStore::discover()
-            .ok()
-            .map(|s| s.root().to_path_buf());
+        //
+        // `graph` must never create anything, so it alone uses the
+        // non-creating `find_claims_dir`. Every other command keeps
+        // `SynthStore::discover`, which initialises `claims/` when none
+        // is found (some commands rely on that side effect).
+        let claims_dir = if matches!(cli.command, cli::Command::Graph(_)) {
+            store::find_claims_dir().ok()
+        } else {
+            store::SynthStore::discover()
+                .ok()
+                .map(|s| s.root().to_path_buf())
+        };
         if let Some((reference, manifest)) =
             surface::resolve::active_manifest(cli.manifest.as_deref(), claims_dir.as_deref())?
             && !cli::key_permitted(key, &manifest)
@@ -173,6 +184,8 @@ fn run(cli: cli::Cli) -> anyhow::Result<()> {
         cli::Command::Status
             | cli::Command::Check
             | cli::Command::Conflicts
+            // graph reads the logs directly: no session or phase gate.
+            | cli::Command::Graph(_)
             | cli::Command::Migrate { .. }
             | cli::Command::Export
             | cli::Command::Phase {
@@ -251,6 +264,7 @@ fn run(cli: cli::Cli) -> anyhow::Result<()> {
         cli::Command::Status => cmd_init::cmd_status(),
         cli::Command::Check => cmd_init::cmd_check(),
         cli::Command::Conflicts => cmd_conflicts::cmd_conflicts(),
+        cli::Command::Graph(args) => cmd_graph::run(args),
         cli::Command::Migrate { cmd } => cmd_migrate::run(cmd),
         cli::Command::Tree { cmd } => cmd_tree::run(cmd, &cli.session),
         cli::Command::Spec { cmd } => cmd_spec::run(cmd, &cli.session),

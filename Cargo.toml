@@ -62,7 +62,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
 toml = "1.0"
-time = { version = "0.3", features = ["local-offset", "formatting", "macros"] }
+time = { version = "0.3", features = ["local-offset", "formatting", "macros", "parsing"] }
 thiserror = "2"
 nomograph-claim = { path = "claim", version = "3.0.1" }
 # spargebra parses SPARQL into an AST; telemetry.rs uses it to derive a
@@ -75,6 +75,10 @@ blake3 = "1"
 # migrations: tarball backup of the v2 store before migration.
 flate2 = "1"
 tar = "0.4"
+# graph --format html: SHA-256 of the inline script and style for the
+# page's hash-based Content-Security-Policy. Already in the lock file
+# (transitively); no default features.
+sha2 = { version = "0.11", default-features = false }
 
 [features]
 default = []
