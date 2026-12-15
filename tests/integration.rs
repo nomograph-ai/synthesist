@@ -5021,20 +5021,203 @@ mod graph {
         );
     }
 
+    // ---------------------------------------------------------------
+    // The text formats, drawn by the real tools. Each test skips when
+    // its tool cannot run here.
+    // ---------------------------------------------------------------
+
+    /// Can this command run and succeed? Being on PATH is not enough: a
+    /// version-manager shim exists for a tool it then refuses to run.
+    fn runs(cmd: &mut std::process::Command) -> bool {
+        cmd.output().is_ok_and(|out| out.status.success())
+    }
+
+    /// Text that Graphviz or Mermaid interprets unless it is escaped.
+    /// Each fits on one label line.
+    const INTERPRETED: [&str; 18] = [
+        "set direction TB now",
+        "$$x^2$$ and $$y$$",
+        "fa:fa-car drive",
+        "C:\\new\\Name \\G \\l",
+        "ends with backslash \\",
+        "run `make build` now",
+        "see https://example.com/x",
+        "mail me@example.com",
+        "[a](b) link",
+        "1. first item",
+        "- dash item",
+        "# heading",
+        "**bold** ~~gone~~",
+        "style a: b:(c)",
+        "50%% done; a --> b",
+        "&lt;b&gt; &amp; #35;",
+        "<b>x</b> {y} |z| \"q\"",
+        "<script>alert(1)</script>",
+    ];
+
+    /// One task per [`INTERPRETED`] text, and a spec of dirty data: a
+    /// cycle, a missing dependency, conflicting heads, unknown statuses,
+    /// next to two specs without tasks.
+    fn renderer_estate(dir: &Path) {
+        let mut docs = vec![
+            tree("a1", "p"),
+            spec("b1", "p", "text", "active"),
+            spec("b2", "p", "dirty", "active"),
+            spec("b3", "p", "bare", "active"),
+            spec("b4", "p", "bare2", "draft"),
+            task("d1", "p", "dirty", "c1", "pending", &["c2"]),
+            task("d2", "p", "dirty", "c2", "pending", &["c1"]),
+            task("d3", "p", "dirty", "lost", "pending", &["nope"]),
+            task("d4", "p", "dirty", "two", "done", &[]),
+            task("d5", "p", "dirty", "two", "blocked", &[]),
+            task("d6", "p", "dirty", "odd", "end", &["two"]),
+            task("d7", "p", "dirty", "none", "", &["two"]),
+        ];
+        for (i, text) in INTERPRETED.iter().enumerate() {
+            let mut t = task(
+                &format!("t{i}"),
+                "p",
+                "text",
+                &format!("t{i}"),
+                "pending",
+                &[],
+            );
+            t["synthesist:summary"] = json!(text);
+            docs.push(t);
+        }
+        write_log(dir, "user-local-test", &docs);
+    }
+
+    /// The text of an SVG with tags, white space and word joiners
+    /// removed, character references decoded, and Mermaid's lookalikes
+    /// mapped back.
+    fn svg_text(svg: &str) -> String {
+        let mut text = String::new();
+        for part in svg.split('<') {
+            text.push_str(part.split_once('>').map_or(part, |(_, t)| t));
+        }
+        let mut out = String::new();
+        let mut rest = text.as_str();
+        while let Some(i) = rest.find('&') {
+            out.push_str(&rest[..i]);
+            rest = &rest[i + 1..];
+            let Some((name, tail)) = rest.split_once(';') else {
+                break;
+            };
+            rest = tail;
+            out.push(match name {
+                "lt" => '<',
+                "gt" => '>',
+                "amp" => '&',
+                "quot" => '"',
+                "apos" => '\'',
+                "nbsp" => ' ',
+                n => {
+                    let n = n.trim_start_matches('#');
+                    n.strip_prefix('x')
+                        .map_or_else(|| n.parse().ok(), |h| u32::from_str_radix(h, 16).ok())
+                        .and_then(char::from_u32)
+                        .unwrap_or_else(|| panic!("character reference &{name};"))
+                }
+            });
+        }
+        out.push_str(rest);
+        out.chars()
+            .filter(|c| !c.is_whitespace() && *c != '\u{2060}')
+            .map(|c| match c {
+                '\u{02cb}' => '`',
+                '\u{223c}' => '~',
+                '\u{2217}' => '*',
+                c => c,
+            })
+            .collect()
+    }
+
+    /// Render [`renderer_estate`] in `format`, draw it with `draw` (which
+    /// reads `in` and writes `out.svg` in its working directory), and
+    /// check that every text survived as text.
+    fn draw_and_check(format: &str, draw: &mut std::process::Command) -> (String, String) {
+        let tmp = tempfile::tempdir().unwrap();
+        renderer_estate(tmp.path());
+        let src = graph_out(tmp.path(), &["--format", format]);
+        std::fs::write(tmp.path().join("in"), &src).unwrap();
+        let out = draw.current_dir(tmp.path()).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{format}: {}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let svg = std::fs::read_to_string(tmp.path().join("out.svg")).unwrap();
+        assert!(!svg.contains("<script"), "{format}: text became markup");
+        let text = svg_text(&svg);
+        for want in INTERPRETED {
+            let want: String = want.chars().filter(|c| !c.is_whitespace()).collect();
+            assert!(text.contains(&want), "{format}: `{want}` was not drawn");
+        }
+        (src, svg)
+    }
+
+    #[test]
+    fn graphviz_draws_the_dot_output() {
+        if !runs(std::process::Command::new("dot").arg("-V")) {
+            eprintln!("skipping graphviz_draws_the_dot_output: dot does not run here");
+            return;
+        }
+        let (src, svg) = draw_and_check(
+            "dot",
+            std::process::Command::new("dot").args(["-Tsvg", "-o", "out.svg", "in"]),
+        );
+        assert_eq!(
+            svg.matches("class=\"edge\"").count(),
+            src.matches(" -> ").count()
+        );
+        // 4 specs, 6 dirty tasks, 1 ghost and the text tasks.
+        assert_eq!(
+            svg.matches("class=\"node\"").count(),
+            4 + 6 + 1 + INTERPRETED.len()
+        );
+    }
+
+    #[test]
+    fn mermaid_draws_the_mermaid_output() {
+        let mmdc = || {
+            let mut cmd = std::process::Command::new("mmdc");
+            cmd.args(["-i", "in", "-o", "out.svg"]);
+            cmd
+        };
+        // mmdc needs a browser it can start, so probe with a drawing.
+        let probe = tempfile::tempdir().unwrap();
+        std::fs::write(probe.path().join("in"), "flowchart LR\n  a --> b\n").unwrap();
+        if !runs(mmdc().current_dir(probe.path())) || !probe.path().join("out.svg").is_file() {
+            eprintln!("skipping mermaid_draws_the_mermaid_output: mmdc does not run here");
+            return;
+        }
+        let (_, svg) = draw_and_check("mermaid", &mut mmdc());
+        assert!(!svg.contains("Unsupported markdown"));
+        // Without a node inside, the titles of both specs overlap.
+        assert_eq!(svg_text(&svg).matches("(notasksselected)").count(), 2);
+    }
+
     /// The pure helpers of graph.js (closed class tables, hash encoding,
     /// search highlighting) under node, when node is installed.
     #[test]
     fn graph_js_pure_helpers() {
         let script =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/graph_js/pure_helpers.test.js");
-        match std::process::Command::new("node").arg(&script).output() {
-            Ok(out) => assert!(
-                out.status.success(),
-                "{}\n{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            ),
-            Err(e) => eprintln!("skipping graph_js_pure_helpers: node not runnable ({e})"),
+        if !runs(std::process::Command::new("node").arg("--version")) {
+            eprintln!("skipping graph_js_pure_helpers: node does not run here");
+            return;
         }
+        let out = std::process::Command::new("node")
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }
