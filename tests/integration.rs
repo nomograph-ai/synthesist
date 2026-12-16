@@ -5055,16 +5055,16 @@ mod graph {
         "<script>alert(1)</script>",
     ];
 
-    /// One task per [`INTERPRETED`] text, and a spec of dirty data: a
-    /// cycle, a missing dependency, conflicting heads, unknown statuses,
-    /// next to two specs without tasks.
+    /// Per [`INTERPRETED`] text a tree, a spec and a task carrying it as
+    /// name, id and summary, and a spec of dirty data: a cycle, a missing
+    /// dependency, conflicting heads, unknown statuses, next to two specs
+    /// without tasks.
     fn renderer_estate(dir: &Path) {
         let mut docs = vec![
             tree("a1", "p"),
-            spec("b1", "p", "text", "active"),
-            spec("b2", "p", "dirty", "active"),
-            spec("b3", "p", "bare", "active"),
-            spec("b4", "p", "bare2", "draft"),
+            spec("b1", "p", "dirty", "active"),
+            spec("b2", "p", "bare", "active"),
+            spec("b3", "p", "bare2", "draft"),
             task("d1", "p", "dirty", "c1", "pending", &["c2"]),
             task("d2", "p", "dirty", "c2", "pending", &["c1"]),
             task("d3", "p", "dirty", "lost", "pending", &["nope"]),
@@ -5074,16 +5074,14 @@ mod graph {
             task("d7", "p", "dirty", "none", "", &["two"]),
         ];
         for (i, text) in INTERPRETED.iter().enumerate() {
-            let mut t = task(
-                &format!("t{i}"),
-                "p",
-                "text",
-                &format!("t{i}"),
-                "pending",
-                &[],
-            );
+            let tid = format!("t{i}");
+            let mut t = task(&tid, text, text, &tid, "pending", &[]);
             t["synthesist:summary"] = json!(text);
-            docs.push(t);
+            docs.extend([
+                tree(&format!("tr{i}"), text),
+                spec(&format!("sp{i}"), text, text, "active"),
+                t,
+            ]);
         }
         write_log(dir, "user-local-test", &docs);
     }
@@ -5135,7 +5133,8 @@ mod graph {
 
     /// Render [`renderer_estate`] in `format`, draw it with `draw` (which
     /// reads `in` and writes `out.svg` in its working directory), and
-    /// check that every text survived as text.
+    /// check that every text survived as text in all three places. The
+    /// words next to it in the label tell them apart.
     fn draw_and_check(format: &str, draw: &mut std::process::Command) -> (String, String) {
         let tmp = tempfile::tempdir().unwrap();
         renderer_estate(tmp.path());
@@ -5151,9 +5150,15 @@ mod graph {
         let svg = std::fs::read_to_string(tmp.path().join("out.svg")).unwrap();
         assert!(!svg.contains("<script"), "{format}: text became markup");
         let text = svg_text(&svg);
-        for want in INTERPRETED {
-            let want: String = want.chars().filter(|c| !c.is_whitespace()).collect();
-            assert!(text.contains(&want), "{format}: `{want}` was not drawn");
+        for (i, name) in INTERPRETED.iter().enumerate() {
+            let name: String = name.chars().filter(|c| !c.is_whitespace()).collect();
+            for want in [
+                format!("tree{name}"),
+                format!("spec{name}"),
+                format!("{name}○t{i}·pending"),
+            ] {
+                assert!(text.contains(&want), "{format}: `{want}` was not drawn");
+            }
         }
         (src, svg)
     }
@@ -5172,10 +5177,10 @@ mod graph {
             svg.matches("class=\"edge\"").count(),
             src.matches(" -> ").count()
         );
-        // 4 specs, 6 dirty tasks, 1 ghost and the text tasks.
+        // 3 specs, 6 dirty tasks, 1 ghost, and a spec and a task per text.
         assert_eq!(
             svg.matches("class=\"node\"").count(),
-            4 + 6 + 1 + INTERPRETED.len()
+            3 + 6 + 1 + 2 * INTERPRETED.len()
         );
     }
 
