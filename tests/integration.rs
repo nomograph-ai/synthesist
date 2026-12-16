@@ -3027,7 +3027,7 @@ fn test_init_below_an_estate_is_refused() {
             cmd.assert()
                 .failure()
                 .stderr(predicate::str::contains(format!(
-                    "an estate already exists at `{}`",
+                    "found a `claims/` directory at `{}`",
                     claims.display()
                 )))
                 .stderr(predicate::str::contains("`synthesist --data-dir . init`"));
@@ -3045,6 +3045,49 @@ fn test_init_below_an_estate_is_refused() {
             .success()
             .stdout(predicate::str::contains("\"k\""));
     }
+}
+
+/// The `claims/` found in a parent may not be this project's estate. The
+/// error must not claim it is, and the command it gives must leave that
+/// directory alone and keep later writes out of it.
+#[test]
+fn test_init_below_a_stray_claims_directory_offers_an_own_estate() {
+    let parent = tempfile::tempdir().unwrap();
+    let stray = parent.path().join("claims");
+    std::fs::create_dir_all(&stray).unwrap();
+    std::fs::write(stray.join("car.txt"), "insurance").unwrap();
+    let project = parent.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    synth(&parent)
+        .current_dir(&project)
+        .args(["init"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("If it is this project's estate"))
+        .stderr(predicate::str::contains(
+            "If it is not, run `synthesist --data-dir . init`",
+        ))
+        .stderr(predicate::str::contains("an estate already exists").not());
+
+    synth(&parent)
+        .current_dir(&project)
+        .args(["--data-dir", ".", "init"])
+        .assert()
+        .success();
+    synth(&parent)
+        .current_dir(&project)
+        .args(["session", "start", "s1"])
+        .assert()
+        .success();
+    // The session's log directory is named after the local user.
+    assert!(
+        std::fs::read_dir(project.join("claims")).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with("-s1"))
+    );
+    assert_eq!(std::fs::read_dir(&stray).unwrap().count(), 1);
 }
 
 /// The escape hatch: naming the directory creates a separate estate below
