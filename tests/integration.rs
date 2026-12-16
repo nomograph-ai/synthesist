@@ -4903,14 +4903,24 @@ mod graph {
     fn graph_js_pure_helpers() {
         let script =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/graph_js/pure_helpers.test.js");
-        match std::process::Command::new("node").arg(&script).output() {
-            Ok(out) => assert!(
-                out.status.success(),
-                "{}\n{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            ),
-            Err(e) => eprintln!("skipping graph_js_pure_helpers: node not runnable ({e})"),
+        // A version-manager shim can be on PATH and still refuse to run.
+        let runs = std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if !runs {
+            eprintln!("skipping graph_js_pure_helpers: node does not run here");
+            return;
         }
+        let out = std::process::Command::new("node")
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }
