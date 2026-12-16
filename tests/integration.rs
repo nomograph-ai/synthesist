@@ -3007,6 +3007,142 @@ fn test_only_init_creates_an_estate() {
         .success();
 }
 
+/// `init` below an existing estate is refused, names that estate, and
+/// creates nothing: commands run there already use it, and a second
+/// `claims/` would take over their writes.
+#[test]
+fn test_init_below_an_estate_is_refused() {
+    let estate = estate_in_plan();
+    let claims = estate.path().canonicalize().unwrap().join("claims");
+    for sub in ["scripts", "a/b/c"] {
+        let dir = estate.path().join(sub);
+        std::fs::create_dir_all(&dir).unwrap();
+        // An empty SYNTHESIST_DIR names nothing.
+        for env in [None, Some("")] {
+            let mut cmd = synth(&estate);
+            cmd.current_dir(&dir).args(["init"]);
+            if let Some(v) = env {
+                cmd.env("SYNTHESIST_DIR", v);
+            }
+            cmd.assert()
+                .failure()
+                .stderr(predicate::str::contains(format!(
+                    "an estate already exists at `{}`",
+                    claims.display()
+                )))
+                .stderr(predicate::str::contains("`synthesist --data-dir . init`"));
+            assert_eq!(
+                std::fs::read_dir(&dir).unwrap().count(),
+                0,
+                "{sub}: a refused init created something"
+            );
+        }
+        // What the error says: commands run here use the estate it named.
+        synth(&estate)
+            .current_dir(&dir)
+            .args(["tree", "list"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("\"k\""));
+    }
+}
+
+/// The escape hatch: naming the directory creates a separate estate below
+/// an existing one, and later commands there use the nested one.
+#[test]
+fn test_init_nests_an_estate_when_the_directory_is_named() {
+    let estate = estate_in_plan();
+    let by_flag = estate.path().join("by-flag");
+    let by_env = estate.path().join("by-env");
+    std::fs::create_dir_all(&by_flag).unwrap();
+    std::fs::create_dir_all(&by_env).unwrap();
+    synth(&estate)
+        .current_dir(&by_flag)
+        .args(["--data-dir", ".", "init"])
+        .assert()
+        .success();
+    synth(&estate)
+        .current_dir(&by_env)
+        .env("SYNTHESIST_DIR", ".")
+        .args(["init"])
+        .assert()
+        .success();
+    for dir in [&by_flag, &by_env] {
+        assert!(dir.join("claims").is_dir());
+        synth(&estate)
+            .current_dir(dir)
+            .args(["tree", "list"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("\"k\"").not());
+        // It is an estate of its own now, so a plain `init` is a no-op.
+        synth(&estate)
+            .current_dir(dir)
+            .args(["init"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("\"already_initialized\":true"));
+    }
+}
+
+/// `init` where the estate already is succeeds and keeps what is there.
+#[test]
+fn test_init_on_an_existing_estate_changes_nothing() {
+    let estate = estate_in_plan();
+    let before = read_json(&estate, &["export"]);
+    synth(&estate)
+        .args(["init"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"already_initialized\":true"));
+    assert_eq!(read_json(&estate, &["export"])["claims"], before["claims"]);
+    assert_eq!(std::fs::read_dir(estate.path()).unwrap().count(), 1);
+}
+
+/// `jig aggregate` outside a workspace prints an empty table, but a
+/// directory named explicitly must hold an estate.
+#[test]
+fn test_jig_aggregate_requires_an_estate_in_a_named_directory() {
+    let empty = tempfile::tempdir().unwrap();
+    let missing = empty.path().join("missing");
+    let aggregate = ["jig", "aggregate", "--format", "json"];
+
+    synth(&empty)
+        .args(aggregate)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"scenarios\":[]"));
+
+    for (dir, why) in [
+        (empty.path(), "no `claims/` directory is present there"),
+        (missing.as_path(), "which does not exist"),
+    ] {
+        synth(&empty)
+            .arg("--data-dir")
+            .arg(dir)
+            .args(aggregate)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(why));
+        synth(&empty)
+            .env("SYNTHESIST_DIR", dir)
+            .args(aggregate)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(why));
+    }
+    assert_eq!(std::fs::read_dir(empty.path()).unwrap().count(), 0);
+
+    // An estate with no jig results is still an empty table.
+    let estate = estate_in_plan();
+    synth(&empty)
+        .env("SYNTHESIST_DIR", estate.path())
+        .args(aggregate)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"scenarios\":[]"));
+}
+
 /// `overlay run` finds the estate `SYNTHESIST_DIR` names, like every
 /// other command; it used to look at `--data-dir` and the cwd only.
 #[test]

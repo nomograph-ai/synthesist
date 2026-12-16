@@ -1,32 +1,42 @@
 //! Init, status, and check commands -- v3-native (typed gamma queries).
 //!
 //! - `cmd_init`: idempotent init of `<root>/claims`, where `<root>` is
-//!   the same root every other command resolves (`SYNTHESIST_DIR` if
-//!   set -- main.rs propagates it from `--data-dir` -- else the cwd).
+//!   `SYNTHESIST_DIR` if set (main.rs propagates it from `--data-dir`),
+//!   else the cwd. Refused when it would nest an estate nobody asked for.
 //! - `cmd_status`: estate overview aggregated via typed gamma queries
 //!   across all trees.
 //! - `cmd_check`: claim-level integrity (schema, dangling supersedes,
 //!   dangling task `depends_on`). See [`cmd_check`] for the three checks
 //!   and [`crate::integrity`] for the v3-to-v2 props mapping helper.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 
 use crate::integrity::{claim_type_from_iri, doc_id, doc_type_str, v3_to_v2_props};
 use crate::schema::{ValidationOutcome, validate_props};
-use crate::store::{CLAIMS_DIR, SynthStore, find_legacy_v1_db, json_out, legacy_migration_error};
+use crate::store::{
+    CLAIMS_DIR, SynthStore, explicit_data_dir, find_claims_dir_from, find_legacy_v1_db, json_out,
+    legacy_migration_error,
+};
 
 /// `synthesist init`: create `<root>/claims` if absent, else no-op.
 ///
 /// `<root>` is resolved the same way every other command resolves the
 /// estate root: `SYNTHESIST_DIR` if set (main.rs propagates it from
-/// `--data-dir`), otherwise the cwd. Crucially, init does NOT walk up
-/// to an ancestor `claims/` -- it creates `<root>/claims` exactly. The
-/// discover/walk-up path is for reads/writes against an existing
-/// estate; init is the one command that materializes a new one at the
-/// requested location.
+/// `--data-dir`), otherwise the cwd. init never uses an ancestor's
+/// `claims/` as its root: it creates `<root>/claims` exactly, or nothing.
+///
+/// When no directory was named and an ancestor of the cwd already has an
+/// estate, init refuses. Commands run in the cwd use that estate, and a
+/// second one here would silently take over their writes. Naming the
+/// directory (`--data-dir . init`) creates the nested estate.
 pub fn cmd_init() -> Result<()> {
-    let root = init_root()?;
+    let explicit = explicit_data_dir();
+    let named = explicit.is_some();
+    let root = match explicit {
+        Some(dir) => dir,
+        None => std::env::current_dir().context("cwd")?,
+    };
     let claims_dir = root.join(CLAIMS_DIR);
     if claims_dir.is_dir() {
         let _ = SynthStore::open_at(&claims_dir)?;
@@ -36,6 +46,15 @@ pub fn cmd_init() -> Result<()> {
             "root": claims_dir.display().to_string(),
         }));
     }
+    if !named && let Ok(found) = find_claims_dir_from(&root) {
+        bail!(
+            "an estate already exists at `{}`, in a parent of `{}`; nothing was created. \
+             Commands run here already use that estate, so `init` is not needed. \
+             To create a separate estate here anyway, run `synthesist --data-dir . init`.",
+            found.display(),
+            root.display()
+        );
+    }
     if let Some(legacy) = find_legacy_v1_db(&root) {
         return Err(legacy_migration_error(&legacy));
     }
@@ -44,23 +63,6 @@ pub fn cmd_init() -> Result<()> {
         "ok": true,
         "root": store.root().display().to_string(),
     }))
-}
-
-/// Resolve the directory that should CONTAIN `claims/` for `init`.
-///
-/// Mirrors the `store::find_claims_dir` precedence: a non-empty
-/// `SYNTHESIST_DIR` (which `main.rs` sets from `--data-dir`) wins,
-/// otherwise the current working directory. Unlike that lookup, this
-/// never walks up to an ancestor -- init must materialize the estate at
-/// exactly the requested root. `init` is the only command that creates
-/// one.
-fn init_root() -> Result<std::path::PathBuf> {
-    if let Ok(raw) = std::env::var("SYNTHESIST_DIR")
-        && !raw.is_empty()
-    {
-        return Ok(std::path::PathBuf::from(raw));
-    }
-    std::env::current_dir().context("cwd")
 }
 
 /// `synthesist status`: estate overview via typed gamma queries.

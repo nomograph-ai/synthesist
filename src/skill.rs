@@ -243,7 +243,10 @@ A command that needs an estate and finds none fails with `no synthesist
 estate found`; it creates nothing. That usually means you are in the
 wrong directory: go to the project, or name its estate with
 `--data-dir <dir>` or `SYNTHESIST_DIR`. Run `init` only for a project
-that has no estate yet; a second `claims/` splits the record in two.";
+that has no estate yet; a second `claims/` splits the record in two.
+Below an existing estate `init` is refused and names the estate it
+found, which the commands you run there already use. Only when the human
+wants a separate, nested estate, run `synthesist --data-dir . init`.";
 
 const TREES_SECTION: &str = r#"### Trees
 ```
@@ -696,6 +699,9 @@ estate found`; it creates nothing. That usually means you are in the
 wrong directory: go to the project, or name its estate with
 `--data-dir <dir>` or `SYNTHESIST_DIR`. Run `init` only for a project
 that has no estate yet; a second `claims/` splits the record in two.
+Below an existing estate `init` is refused and names the estate it
+found, which the commands you run there already use. Only when the human
+wants a separate, nested estate, run `synthesist --data-dir . init`.
 
 ### Trees
 ```

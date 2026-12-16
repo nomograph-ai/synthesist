@@ -292,7 +292,7 @@ fn cmd_aggregate(format: &str) -> Result<()> {
 /// Malformed JSON files emit a stderr warning and are skipped.
 fn build_aggregate_rows() -> Result<Vec<AggRow>> {
     // Locate the _jig directory. If it does not exist, return an empty table.
-    let claims_dir = match find_claims_dir_opt() {
+    let claims_dir = match find_claims_dir_opt()? {
         Some(d) => d,
         None => return Ok(Vec::new()),
     };
@@ -400,10 +400,16 @@ fn csv_escape(s: &str) -> String {
     }
 }
 
-/// The estate's `claims/`, or `None` when there is no estate. Used by aggregate so that running from outside
-/// a workspace produces an empty table rather than an error.
-fn find_claims_dir_opt() -> Option<PathBuf> {
-    crate::store::find_claims_dir().ok()
+/// The estate's `claims/`, or `None` when no directory was named and there
+/// is no estate at or above the cwd. Used by aggregate so that running from
+/// outside a workspace produces an empty table rather than an error. A
+/// directory named with `--data-dir` / `SYNTHESIST_DIR` must hold an estate.
+fn find_claims_dir_opt() -> Result<Option<PathBuf>> {
+    match crate::store::find_claims_dir() {
+        Ok(dir) => Ok(Some(dir)),
+        Err(e) if crate::store::explicit_data_dir().is_some() => Err(e),
+        Err(_) => Ok(None),
+    }
 }
 
 // ---------------------------------------------------------------------------

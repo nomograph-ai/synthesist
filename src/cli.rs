@@ -63,7 +63,8 @@ pub struct Cli {
 #[derive(Subcommand)]
 pub enum Command {
     /// Initialize synthesist in the current directory. Creates the claims/ directory; no other
-    /// command does. Safe to run on an existing estate.
+    /// command does. Does nothing if the directory already has an estate; refused if a parent
+    /// directory has one, unless the directory is named: `synthesist --data-dir . init`.
     Init,
     /// Estate overview: trees, task counts, ready tasks, sessions, phase.
     Status,

@@ -576,3 +576,68 @@ fn migrate_with_a_missing_data_dir_fails() {
     );
     assert_eq!(tree_bytes(cwd.path()), before, "cwd estate not migrated");
 }
+
+/// A named directory that exists but holds no estate is an error, as for
+/// every other command. Naming the `claims/` directory itself is the easy
+/// way to get there; it used to report a fresh store.
+#[test]
+fn migrate_with_a_named_directory_without_an_estate_fails() {
+    let estate = TempDir::new().unwrap();
+    make_v2_store(estate.path());
+    let before = tree_bytes(estate.path());
+    let claims = estate.path().join("claims");
+
+    for args in [
+        &["migrate", "status"][..],
+        &["migrate", "run"],
+        &["migrate", "run", "--dry-run"],
+        &["migrate", "v2-to-v3"],
+    ] {
+        for by_flag in [true, false] {
+            let mut cmd = synth_cli();
+            cmd.current_dir(estate.path());
+            if by_flag {
+                cmd.arg("--data-dir").arg(&claims);
+            } else {
+                cmd.env("SYNTHESIST_DIR", &claims);
+            }
+            let out = cmd.args(args).output().unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{args:?} should fail");
+            assert!(
+                err.contains("no `claims/` directory is present there"),
+                "{args:?}: {err}"
+            );
+            assert!(out.stdout.is_empty(), "{args:?} printed a result");
+            assert_eq!(tree_bytes(estate.path()), before, "{args:?} wrote");
+        }
+    }
+}
+
+/// A v1 store has no `claims/`. Its error tells the user to run `migrate
+/// status`, so naming one explicitly must answer as it does from inside
+/// the directory, not advise `init`.
+#[test]
+fn migrate_status_on_a_named_v1_store_answers_as_from_inside_it() {
+    let v1 = TempDir::new().unwrap();
+    std::fs::create_dir_all(v1.path().join(".synth")).unwrap();
+    std::fs::write(v1.path().join(".synth/main.db"), b"fake").unwrap();
+    let before = tree_bytes(v1.path());
+    let elsewhere = TempDir::new().unwrap();
+
+    let inside = synth_cli()
+        .current_dir(v1.path())
+        .args(["migrate", "status"])
+        .output()
+        .unwrap();
+    let named = synth_cli()
+        .current_dir(elsewhere.path())
+        .arg("--data-dir")
+        .arg(v1.path())
+        .args(["migrate", "status"])
+        .output()
+        .unwrap();
+    assert_eq!(stdout_json(&named), stdout_json(&inside));
+    assert_eq!(tree_bytes(v1.path()), before);
+    assert!(!v1.path().join("claims").exists());
+}

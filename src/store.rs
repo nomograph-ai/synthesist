@@ -156,6 +156,15 @@ pub fn gamma_view_path(claims_dir: &Path) -> PathBuf {
     claims_dir.join(GAMMA_VIEW_DIR)
 }
 
+/// The directory the user named explicitly, if any: a non-empty
+/// `SYNTHESIST_DIR`, which `main.rs` sets from `--data-dir`.
+pub fn explicit_data_dir() -> Option<PathBuf> {
+    std::env::var("SYNTHESIST_DIR")
+        .ok()
+        .filter(|raw| !raw.is_empty())
+        .map(PathBuf::from)
+}
+
 /// Check that an explicit data dir (`SYNTHESIST_DIR` / `--data-dir`)
 /// exists and is a directory.
 fn require_explicit_dir(dir: &Path) -> Result<()> {
@@ -199,17 +208,15 @@ fn explicit_claims_dir(dir: &Path) -> Result<PathBuf> {
 /// fails with an error that says so; it never creates one, and it does
 /// not open the gamma index.
 pub fn find_claims_dir() -> Result<PathBuf> {
-    if let Ok(raw) = std::env::var("SYNTHESIST_DIR")
-        && !raw.is_empty()
-    {
-        return explicit_claims_dir(Path::new(&raw));
+    if let Some(dir) = explicit_data_dir() {
+        return explicit_claims_dir(&dir);
     }
     let cwd = std::env::current_dir().context("cwd")?;
     find_claims_dir_from(&cwd)
 }
 
 /// [`find_claims_dir`] without the override: walk up from `start`.
-fn find_claims_dir_from(start: &Path) -> Result<PathBuf> {
+pub fn find_claims_dir_from(start: &Path) -> Result<PathBuf> {
     let mut cur = start.to_path_buf();
     loop {
         let candidate = cur.join(CLAIMS_DIR);
@@ -236,17 +243,18 @@ fn find_claims_dir_from(start: &Path) -> Result<PathBuf> {
 ///
 /// Same resolution order as [`find_claims_dir`]: `SYNTHESIST_DIR` (which
 /// `--data-dir` sets), then a walk up from the cwd. An explicit directory
-/// must exist but need not hold `claims/` yet. With no override and no
-/// `claims/` in the cwd or any parent, the cwd is returned, so a store
-/// that does not exist yet is reported as such. Pure lookup: creates
-/// nothing.
+/// without an estate is the same error as everywhere else, except that a
+/// v1 store (`.synth/main.db`, no `claims/`) is let through: the v1 error
+/// sends the user to `migrate status`, and "run `init`" would be wrong
+/// advice there. With no override and no `claims/` in the cwd or any
+/// parent, the cwd is returned, so a store that does not exist yet is
+/// reported as such. Pure lookup: creates nothing.
 pub fn find_estate_root() -> Result<PathBuf> {
-    if let Ok(raw) = std::env::var("SYNTHESIST_DIR")
-        && !raw.is_empty()
-    {
-        let dir = Path::new(&raw);
-        require_explicit_dir(dir)?;
-        return Ok(dir.to_path_buf());
+    if let Some(dir) = explicit_data_dir() {
+        if !dir.join(".synth").join("main.db").is_file() {
+            explicit_claims_dir(&dir)?;
+        }
+        return Ok(dir);
     }
     let cwd = std::env::current_dir().context("cwd")?;
     Ok(match find_claims_dir_from(&cwd) {
