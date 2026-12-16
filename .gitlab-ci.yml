@@ -82,3 +82,46 @@ check-symlinks:
     - apk add --no-cache bash git
   script:
     - bash scripts/check-symlinks.sh
+
+# Draws `graph --format dot` and `--format mermaid` with the real tools.
+# The escaping of labels can only be checked that way, and the drawing
+# tests skip where a tool is missing, as in the `check` job. Here
+# REQUIRE_RENDERERS turns a skip into a failure, and the greps fail the
+# job if a test was renamed and the filter no longer selects it.
+#
+# `.rust` (image, cache, retry) comes from the tool-rust component, so the
+# toolchain is the one `check` uses. Mermaid 11.4.1 is the version that
+# interprets the most text in labels: keep it. The other one is the newest
+# release. Renovate sees neither pin, so raise the newest by hand.
+# Chromium and Graphviz are whatever the image's Fedora ships.
+draw-graphs:
+  stage: test
+  extends: [.rust, .on-mr-and-main]
+  needs: [check]
+  variables:
+    REQUIRE_RENDERERS: "1"
+  before_script:
+    - dnf install -y --setopt=install_weak_deps=False graphviz chromium-headless
+    # As root in a container Chromium only starts without its sandbox.
+    - |
+      cat > /opt/puppeteer.json <<'EOF'
+      {"executablePath": "/usr/lib64/chromium-browser/headless_shell", "args": ["--no-sandbox"]}
+      EOF
+      cat > /usr/local/bin/mmdc <<'EOF'
+      #!/bin/sh
+      exec "/opt/mermaid-$MERMAID/node_modules/.bin/mmdc" -p /opt/puppeteer.json "$@"
+      EOF
+      chmod +x /usr/local/bin/mmdc
+    # Without install scripts: Puppeteer's would download another browser.
+    - npm install --prefix /opt/mermaid-11.4.1 --ignore-scripts --no-audit --no-fund @mermaid-js/mermaid-cli@11.4.2 mermaid@11.4.1
+    - npm install --prefix /opt/mermaid-12.4.1 --ignore-scripts --no-audit --no-fund @mermaid-js/mermaid-cli@12.2.0 mermaid@12.4.1
+  script:
+    - cargo test --locked --release --all-features --test integration graphviz_draws_the_dot_output | tee draw.log
+    - grep "ok. 1 passed" draw.log
+    - |
+      for MERMAID in 11.4.1 12.4.1; do
+        export MERMAID
+        echo "Mermaid $MERMAID"
+        cargo test --locked --release --all-features --test integration mermaid_draws_the_mermaid_output | tee draw.log
+        grep "ok. 1 passed" draw.log
+      done

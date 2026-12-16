@@ -5023,13 +5023,24 @@ mod graph {
 
     // ---------------------------------------------------------------
     // The text formats, drawn by the real tools. Each test skips when
-    // its tool cannot run here.
+    // its tool cannot run here, unless REQUIRE_RENDERERS is set, as it
+    // is in CI.
     // ---------------------------------------------------------------
 
     /// Can this command run and succeed? Being on PATH is not enough: a
     /// version-manager shim exists for a tool it then refuses to run.
     fn runs(cmd: &mut std::process::Command) -> bool {
         cmd.output().is_ok_and(|out| out.status.success())
+    }
+
+    /// Report a drawing test as skipped, or fail it when the renderers
+    /// are required.
+    fn skip_drawing(tool: &str) {
+        assert!(
+            std::env::var_os("REQUIRE_RENDERERS").is_none(),
+            "REQUIRE_RENDERERS is set, but {tool} does not run here"
+        );
+        eprintln!("skipping: {tool} does not run here");
     }
 
     /// Text that Graphviz or Mermaid interprets unless it is escaped.
@@ -5166,8 +5177,7 @@ mod graph {
     #[test]
     fn graphviz_draws_the_dot_output() {
         if !runs(std::process::Command::new("dot").arg("-V")) {
-            eprintln!("skipping graphviz_draws_the_dot_output: dot does not run here");
-            return;
+            return skip_drawing("dot");
         }
         let (src, svg) = draw_and_check(
             "dot",
@@ -5195,8 +5205,7 @@ mod graph {
         let probe = tempfile::tempdir().unwrap();
         std::fs::write(probe.path().join("in"), "flowchart LR\n  a --> b\n").unwrap();
         if !runs(mmdc().current_dir(probe.path())) || !probe.path().join("out.svg").is_file() {
-            eprintln!("skipping mermaid_draws_the_mermaid_output: mmdc does not run here");
-            return;
+            return skip_drawing("mmdc");
         }
         let (_, svg) = draw_and_check("mermaid", &mut mmdc());
         assert!(!svg.contains("Unsupported markdown"));

@@ -225,8 +225,8 @@ command is refused, the error names the legal next step.
   drawn as text even where the tool would interpret them (`direction TB`,
   `$$..$$`, `fa:` icons, Markdown). To survive Mermaid 11, backtick, `~`
   and `*` become lookalike characters; it still drops paired underscores.
-  The tests draw with `dot` and `mmdc` where those run, and skip
-  otherwise.
+  The tests draw with `dot` and `mmdc` where those run and skip
+  otherwise; CI requires both tools.
 
   Filters AND: `--search-mode filter` only narrows what the other
   filters kept, and requires `--search`. An explicit `--tree` /
