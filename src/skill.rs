@@ -681,7 +681,8 @@ repo root).
 **Parents and names.** A tree must exist and be open before a spec
 is added under it, and a spec must exist before tasks, discoveries
 or outcomes are added to it. A tree name or spec id is added once;
-adding it again is refused. Closing a tree is permanent.
+adding it again is refused. A closed tree keeps its name and its
+history, and accepts nothing new until `synthesist tree reopen <name>`.
 
 ## Command Reference
 
