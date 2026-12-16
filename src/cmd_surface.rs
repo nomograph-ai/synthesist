@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use serde_json::json;
 
 use crate::cli::SurfaceCmd;
-use crate::store::{self, SynthStore};
+use crate::store;
 use crate::surface::resolve;
 
 /// Dispatch a `surface` subcommand.
@@ -31,7 +31,7 @@ pub fn run(cmd: &SurfaceCmd, cli_manifest: Option<&str>) -> Result<()> {
 /// Locate the estate's `claims/` directory for the sticky setting, if one is
 /// present. Returns `None` when no estate has been initialized yet.
 fn claims_dir() -> Option<std::path::PathBuf> {
-    SynthStore::discover().ok().map(|s| s.root().to_path_buf())
+    crate::store::find_claims_dir().ok()
 }
 
 /// `surface use <name>` -- persist the active manifest for this estate.

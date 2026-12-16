@@ -105,22 +105,10 @@ fn run(cli: cli::Cli) -> anyhow::Result<()> {
         && !cli::always_allowed(key)
     {
         // Resolve the active manifest. The sticky lookup needs the estate's
-        // claims dir; best-effort discover (None when no estate exists yet,
-        // which simply skips the sticky layer). `active_manifest` returns
-        // `None` when no surface is configured -- in that case we filter
-        // nothing.
-        //
-        // `graph` must never create anything, so it alone uses the
-        // non-creating `find_claims_dir`. Every other command keeps
-        // `SynthStore::discover`, which initialises `claims/` when none
-        // is found (some commands rely on that side effect).
-        let claims_dir = if matches!(cli.command, cli::Command::Graph(_)) {
-            store::find_claims_dir().ok()
-        } else {
-            store::SynthStore::discover()
-                .ok()
-                .map(|s| s.root().to_path_buf())
-        };
+        // claims dir; best-effort (None when no estate exists yet, which
+        // simply skips the sticky layer). `active_manifest` returns `None`
+        // when no surface is configured -- in that case we filter nothing.
+        let claims_dir = store::find_claims_dir().ok();
         if let Some((reference, manifest)) =
             surface::resolve::active_manifest(cli.manifest.as_deref(), claims_dir.as_deref())?
             && !cli::key_permitted(key, &manifest)
@@ -282,7 +270,7 @@ fn run(cli: cli::Cli) -> anyhow::Result<()> {
         cli::Command::Export => cmd_export::cmd_export(),
         cli::Command::Import { file } => cmd_import::cmd_import(file),
         cli::Command::Outcome { cmd } => cmd_outcome::run(cmd, &cli.session),
-        cli::Command::Overlay { cmd } => cmd_overlay::run(cmd, cli.data_dir.as_deref()),
+        cli::Command::Overlay { cmd } => cmd_overlay::run(cmd),
         cli::Command::Jig { cmd } => cmd_jig::run(cmd),
         // Init, Skill, Version, and the landscape family (stakeholder,
         // disposition, signal, stance) are handled in the short-circuit

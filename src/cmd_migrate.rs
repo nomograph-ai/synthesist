@@ -44,7 +44,9 @@ fn cmd_list() -> anyhow::Result<()> {
 
 /// `synthesist migrate status` -- show current schema version and pending chain.
 fn cmd_status() -> anyhow::Result<()> {
-    let root = std::env::current_dir()?;
+    // The estate every other command would use: --data-dir /
+    // SYNTHESIST_DIR, else the nearest `claims/` at or above the cwd.
+    let root = crate::store::find_estate_root()?;
     let claims = root.join("claims");
 
     // Read schema record if present (for migrated_at only).
@@ -93,7 +95,9 @@ fn cmd_status() -> anyhow::Result<()> {
 
 /// Core for `migrate run` and `migrate v2-to-v3`.
 fn cmd_run(target: Option<&str>, dry_run: bool, no_backup: bool) -> anyhow::Result<()> {
-    let root = std::env::current_dir()?;
+    // The estate every other command would use: --data-dir /
+    // SYNTHESIST_DIR, else the nearest `claims/` at or above the cwd.
+    let root = crate::store::find_estate_root()?;
 
     let chain = match runner::plan(&root, target) {
         Ok(c) => c,

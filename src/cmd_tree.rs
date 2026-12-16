@@ -81,7 +81,14 @@ fn cmd_tree_add(
 ) -> Result<()> {
     let mut store = SynthStore::discover_for(session)?;
     crate::parents::require_new_tree(&store, name)?;
-    let props = json!({ "name": name, "description": description });
+    // An active tree carries no status property (as `tree reopen` writes
+    // it); a closed one carries `status: closed` (as `tree close` does).
+    // The parser admits no other value, so the echo below is what was
+    // stored.
+    let mut props = json!({ "name": name, "description": description });
+    if status == "closed" {
+        props["status"] = json!("closed");
+    }
     store.append(ClaimType::Tree, props, None)?;
     json_out(&json!({
         "ok": true,
