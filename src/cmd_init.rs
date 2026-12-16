@@ -26,10 +26,12 @@ use crate::store::{
 /// `--data-dir`), otherwise the cwd. init never uses an ancestor's
 /// `claims/` as its root: it creates `<root>/claims` exactly, or nothing.
 ///
-/// When no directory was named and an ancestor of the cwd already has an
-/// estate, init refuses. Commands run in the cwd use that estate, and a
-/// second one here would silently take over their writes. Naming the
-/// directory (`--data-dir . init`) creates the nested estate.
+/// When no directory was named and an ancestor of the cwd already has a
+/// `claims/`, init refuses. Commands run in the cwd use it, and a second
+/// one here would silently take over their writes. It may not be this
+/// project's estate (a stray one, or an unrelated directory of that
+/// name), so the error covers both cases. Naming the directory
+/// (`--data-dir . init`) creates the nested estate.
 pub fn cmd_init() -> Result<()> {
     let explicit = explicit_data_dir();
     let named = explicit.is_some();
@@ -48,9 +50,10 @@ pub fn cmd_init() -> Result<()> {
     }
     if !named && let Ok(found) = find_claims_dir_from(&root) {
         bail!(
-            "an estate already exists at `{}`, in a parent of `{}`; nothing was created. \
-             Commands run here already use that estate, so `init` is not needed. \
-             To create a separate estate here anyway, run `synthesist --data-dir . init`.",
+            "found a `{CLAIMS_DIR}/` directory at `{}`, in a parent of `{}`; nothing was created. \
+             Commands run here use it as their estate. If it is this project's estate, \
+             `init` is not needed. If it is not, run `synthesist --data-dir . init` to give \
+             this project its own estate here.",
             found.display(),
             root.display()
         );

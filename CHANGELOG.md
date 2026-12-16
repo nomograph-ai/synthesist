@@ -127,11 +127,13 @@ use the parent's estate, so the script does not need it.
   `synthesist init` once where the estate should live, or name an
   existing one with `--data-dir` or `SYNTHESIST_DIR`.
 - **`init` does not nest estates by accident.** `init` in a directory
-  whose parent (at any level) already has an estate is refused and names
-  that estate; it used to create a second one, which then received every
-  later write made from there. `init` in the estate's own directory still
-  succeeds and changes nothing. Escape hatch: name the directory, as in
-  `synthesist --data-dir . init`, to create a separate estate there.
+  whose parent (at any level) already has a `claims/` directory is
+  refused and names it; it used to create a second estate, which then
+  received every later write made from there. `init` in the estate's own
+  directory still succeeds and changes nothing. Escape hatch: if the
+  directory it names is not this project's estate (3.0 left stray ones
+  behind), or you want a separate estate, name the directory, as in
+  `synthesist --data-dir . init`.
 
 ### Fixed
 
