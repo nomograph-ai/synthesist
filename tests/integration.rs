@@ -375,7 +375,7 @@ fn test_legacy_v1_db_blocks_writes() {
     std::fs::create_dir_all(tmp.path().join(".synth")).unwrap();
     std::fs::write(tmp.path().join(".synth/main.db"), b"fake").unwrap();
 
-    // session start is a write that goes through discover_from; should
+    // session start is a write that goes through the estate lookup; should
     // bail the same way.
     synth(&tmp)
         .args(["session", "start", "s1"])
@@ -2930,6 +2930,301 @@ fn test_gate_refusal_tells_the_agent_to_ask() {
 // Every legacy state has a way out (enforcement t23)
 // -----------------------------------------------------------------------------
 
+/// Only `init` creates an estate. Every other command, run where there
+/// is none, leaves the directory as it found it; those that need an
+/// estate fail and say how to get one.
+#[test]
+fn test_only_init_creates_an_estate() {
+    let needs_an_estate: &[&[&str]] = &[
+        &["status"],
+        &["check"],
+        &["conflicts"],
+        &["export"],
+        &["tree", "list"],
+        &["spec", "list", "k"],
+        &["task", "list", "k/s"],
+        &["task", "ready", "k/s"],
+        &["discovery", "list", "k/s"],
+        &["outcome", "list", "k/s"],
+        &["campaign", "list", "k"],
+        &["session", "list"],
+        &["session", "start", "s1"],
+        &["--session", "s1", "phase", "show"],
+        &["--session", "s1", "phase", "set", "plan"],
+        &["--session", "s1", "tree", "add", "k"],
+        &["--session", "s1", "task", "add", "k/s", "work"],
+        &["overlay", "run", "plan-at-risk"],
+        &["graph"],
+    ];
+    for args in needs_an_estate {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = synth(&tmp)
+            .env_remove("SYNTHESIST_MANIFEST")
+            .args(*args)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{args:?} should fail");
+        assert!(
+            err.contains("no synthesist estate found") && err.contains("`synthesist init`"),
+            "{args:?}: {err}"
+        );
+        assert_eq!(
+            std::fs::read_dir(tmp.path()).unwrap().count(),
+            0,
+            "{args:?} created something"
+        );
+    }
+    // These answer without an estate, and create nothing either.
+    let needs_none: &[&[&str]] = &[
+        &["overlay", "list"],
+        &["surface", "list"],
+        &["migrate", "list"],
+        &["migrate", "status"],
+        &["skill"],
+        &["version", "--offline"],
+    ];
+    for args in needs_none {
+        let tmp = tempfile::tempdir().unwrap();
+        synth(&tmp)
+            .env_remove("SYNTHESIST_MANIFEST")
+            .args(*args)
+            .assert()
+            .success();
+        assert_eq!(
+            std::fs::read_dir(tmp.path()).unwrap().count(),
+            0,
+            "{args:?} created something"
+        );
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    synth(&tmp).args(["init"]).assert().success();
+    assert!(tmp.path().join("claims").is_dir());
+    synth(&tmp)
+        .args(["session", "start", "s1"])
+        .assert()
+        .success();
+}
+
+/// `init` below an existing estate is refused, names that estate, and
+/// creates nothing: commands run there already use it, and a second
+/// `claims/` would take over their writes.
+#[test]
+fn test_init_below_an_estate_is_refused() {
+    let estate = estate_in_plan();
+    let claims = estate.path().canonicalize().unwrap().join("claims");
+    for sub in ["scripts", "a/b/c"] {
+        let dir = estate.path().join(sub);
+        std::fs::create_dir_all(&dir).unwrap();
+        // An empty SYNTHESIST_DIR names nothing.
+        for env in [None, Some("")] {
+            let mut cmd = synth(&estate);
+            cmd.current_dir(&dir).args(["init"]);
+            if let Some(v) = env {
+                cmd.env("SYNTHESIST_DIR", v);
+            }
+            cmd.assert()
+                .failure()
+                .stderr(predicate::str::contains(format!(
+                    "an estate already exists at `{}`",
+                    claims.display()
+                )))
+                .stderr(predicate::str::contains("`synthesist --data-dir . init`"));
+            assert_eq!(
+                std::fs::read_dir(&dir).unwrap().count(),
+                0,
+                "{sub}: a refused init created something"
+            );
+        }
+        // What the error says: commands run here use the estate it named.
+        synth(&estate)
+            .current_dir(&dir)
+            .args(["tree", "list"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("\"k\""));
+    }
+}
+
+/// The escape hatch: naming the directory creates a separate estate below
+/// an existing one, and later commands there use the nested one.
+#[test]
+fn test_init_nests_an_estate_when_the_directory_is_named() {
+    let estate = estate_in_plan();
+    let by_flag = estate.path().join("by-flag");
+    let by_env = estate.path().join("by-env");
+    std::fs::create_dir_all(&by_flag).unwrap();
+    std::fs::create_dir_all(&by_env).unwrap();
+    synth(&estate)
+        .current_dir(&by_flag)
+        .args(["--data-dir", ".", "init"])
+        .assert()
+        .success();
+    synth(&estate)
+        .current_dir(&by_env)
+        .env("SYNTHESIST_DIR", ".")
+        .args(["init"])
+        .assert()
+        .success();
+    for dir in [&by_flag, &by_env] {
+        assert!(dir.join("claims").is_dir());
+        synth(&estate)
+            .current_dir(dir)
+            .args(["tree", "list"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("\"k\"").not());
+        // It is an estate of its own now, so a plain `init` is a no-op.
+        synth(&estate)
+            .current_dir(dir)
+            .args(["init"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("\"already_initialized\":true"));
+    }
+}
+
+/// `init` where the estate already is succeeds and keeps what is there.
+#[test]
+fn test_init_on_an_existing_estate_changes_nothing() {
+    let estate = estate_in_plan();
+    let before = read_json(&estate, &["export"]);
+    synth(&estate)
+        .args(["init"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"already_initialized\":true"));
+    assert_eq!(read_json(&estate, &["export"])["claims"], before["claims"]);
+    assert_eq!(std::fs::read_dir(estate.path()).unwrap().count(), 1);
+}
+
+/// `jig aggregate` outside a workspace prints an empty table, but a
+/// directory named explicitly must hold an estate.
+#[test]
+fn test_jig_aggregate_requires_an_estate_in_a_named_directory() {
+    let empty = tempfile::tempdir().unwrap();
+    let missing = empty.path().join("missing");
+    let aggregate = ["jig", "aggregate", "--format", "json"];
+
+    synth(&empty)
+        .args(aggregate)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"scenarios\":[]"));
+
+    for (dir, why) in [
+        (empty.path(), "no `claims/` directory is present there"),
+        (missing.as_path(), "which does not exist"),
+    ] {
+        synth(&empty)
+            .arg("--data-dir")
+            .arg(dir)
+            .args(aggregate)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(why));
+        synth(&empty)
+            .env("SYNTHESIST_DIR", dir)
+            .args(aggregate)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(why));
+    }
+    assert_eq!(std::fs::read_dir(empty.path()).unwrap().count(), 0);
+
+    // An estate with no jig results is still an empty table.
+    let estate = estate_in_plan();
+    synth(&empty)
+        .env("SYNTHESIST_DIR", estate.path())
+        .args(aggregate)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"scenarios\":[]"));
+}
+
+/// `overlay run` finds the estate `SYNTHESIST_DIR` names, like every
+/// other command; it used to look at `--data-dir` and the cwd only.
+#[test]
+fn test_overlay_run_honours_synthesist_dir() {
+    let estate = estate_in_plan();
+    let elsewhere = tempfile::tempdir().unwrap();
+    synth(&elsewhere)
+        .env("SYNTHESIST_DIR", estate.path())
+        .args(["overlay", "run", "plan-at-risk"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"count\""));
+    assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+}
+
+/// `tree add --status` is stored, not just echoed: a tree added as
+/// closed is closed, and `tree add` prints the status it stored.
+#[test]
+fn test_tree_add_status_is_stored() {
+    let tmp = estate_in_plan();
+    let out = ok_json(&tmp, &["tree", "add", "old", "--status", "closed"]);
+    assert_eq!(out["status"], "closed");
+    let open = read_json(&tmp, &["tree", "list"]);
+    assert!(
+        open["trees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["name"] != "old"),
+        "a closed tree is hidden by default: {open}"
+    );
+    let all = read_json(&tmp, &["tree", "list", "--include-closed"]);
+    let old = all["trees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "old")
+        .expect("listed with --include-closed");
+    assert_eq!(old["status"], "closed");
+    let err = err_text(&tmp, &["spec", "add", "old/s", "--goal", "g"]);
+    assert!(err.contains("tree old is closed"), "{err}");
+    ok_json(&tmp, &["tree", "reopen", "old"]);
+    ok_json(&tmp, &["spec", "add", "old/s", "--goal", "g"]);
+
+    // The default and the explicit `active` are the same thing.
+    let a = ok_json(&tmp, &["tree", "add", "a"]);
+    let b = ok_json(&tmp, &["tree", "add", "b", "--status", "active"]);
+    assert_eq!(a["status"], "active");
+    assert_eq!(b["status"], "active");
+    let listed = read_json(&tmp, &["tree", "list"]);
+    for name in ["a", "b", "old"] {
+        let t = listed["trees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("{name} listed: {listed}"));
+        assert_eq!(t["status"], "active", "{name}");
+    }
+}
+
+/// A status the CLI does not know is refused instead of being echoed
+/// back while the tree is created as active.
+#[test]
+fn test_tree_add_refuses_an_unknown_status() {
+    let tmp = estate_in_plan();
+    let err = err_text(&tmp, &["tree", "add", "x", "--status", "archived"]);
+    assert!(
+        err.contains("archived") && err.contains("active") && err.contains("closed"),
+        "{err}"
+    );
+    let all = read_json(&tmp, &["tree", "list", "--include-closed"]);
+    assert!(
+        all["trees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["name"] != "x"),
+        "nothing was created: {all}"
+    );
+}
+
 /// A closed tree refuses new work and says how to reopen it; after
 /// `tree reopen` the same command is accepted.
 #[test]
@@ -3717,21 +4012,6 @@ mod graph {
             0,
             "graph creates nothing at all in an empty directory"
         );
-    }
-
-    /// Scope guard: only `graph` uses the non-creating estate lookup
-    /// before dispatch. Other commands keep the lookup that initialises
-    /// `claims/` when none exists, which `overlay run` relies on in a
-    /// fresh directory.
-    #[test]
-    fn non_graph_commands_keep_the_creating_pre_dispatch_lookup() {
-        let tmp = tempfile::tempdir().unwrap();
-        synth(&tmp)
-            .env_remove("SYNTHESIST_MANIFEST")
-            .args(["overlay", "run", "plan-at-risk"])
-            .assert()
-            .success();
-        assert!(tmp.path().join("claims").is_dir());
     }
 
     #[test]

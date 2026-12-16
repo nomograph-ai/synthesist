@@ -19,6 +19,12 @@ older estate can be in and the way out; the skill carries the same
 table under "Working on an estate written before these rules". When a
 command is refused, the error names the legal next step.
 
+A script that never ran `synthesist init` and relied on another command
+creating `claims/` must now run it first, in the directory that should
+hold the estate. Running it again there changes nothing. Running it in a
+subdirectory of an existing estate is refused; commands run there already
+use the parent's estate, so the script does not need it.
+
 ### Newly enforced
 
 - **Task status transitions.** Every writing task command now checks the
@@ -113,9 +119,38 @@ command is refused, the error names the legal next step.
   as, and phase-gated on, the dead session. The reset is now recorded
   under the caller. Escape hatch: `--force`, required when the tasks
   belong to another session.
+- **Only `init` creates an estate.** Almost every other command, reads
+  included, created `./claims/` when it found no estate, which left stray
+  estates in arbitrary directories and on feature branches. None of them
+  creates anything now, and those that need an estate, `session start`
+  included, fail with `no synthesist estate found`. Escape hatch: run
+  `synthesist init` once where the estate should live, or name an
+  existing one with `--data-dir` or `SYNTHESIST_DIR`.
+- **`init` does not nest estates by accident.** `init` in a directory
+  whose parent (at any level) already has an estate is refused and names
+  that estate; it used to create a second one, which then received every
+  later write made from there. `init` in the estate's own directory still
+  succeeds and changes nothing. Escape hatch: name the directory, as in
+  `synthesist --data-dir . init`, to create a separate estate there.
 
 ### Fixed
 
+- `migrate status`, `migrate run` and `migrate v2-to-v3` ignored
+  `--data-dir` and `SYNTHESIST_DIR` and worked on the current directory,
+  so a migration aimed at one estate could run against another, and a
+  `--data-dir` that did not exist was not reported. They now use the same
+  estate as every other command, which also means they find it from a
+  subdirectory, and a named directory without an estate is an error.
+  With none named and none found, `migrate status` still reports a fresh
+  store.
+- `tree add --status` printed the status without saving it. It accepts
+  `active` (the default) and `closed`, stores what it prints, and refuses
+  any other value.
+- `overlay run` ignored `SYNTHESIST_DIR` when it was set in the
+  environment, and `jig` used the current directory when `SYNTHESIST_DIR`
+  named a directory without an estate. That is now an error, for `jig
+  aggregate` too; with no directory named and no estate found it still
+  prints an empty table.
 - `session list` printed the caller's user name in `asserter_base` for
   every session. It now prints the asserter that started the session.
 - Using a session id that another user started was refused as "never
@@ -227,9 +262,7 @@ command is refused, the error names the legal next step.
   still read.
 
   `graph` never creates anything: with no estate it fails with a
-  prescriptive error, and the pre-dispatch surface lookup uses a
-  non-creating estate lookup for `graph` only (every other command
-  keeps the existing lookup and its behaviour).
+  prescriptive error.
 
 ### Changed
 

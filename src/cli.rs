@@ -62,7 +62,9 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Initialize synthesist in the current directory. Creates the claims/ directory.
+    /// Initialize synthesist in the current directory. Creates the claims/ directory; no other
+    /// command does. Does nothing if the directory already has an estate; refused if a parent
+    /// directory has one, unless the directory is named: `synthesist --data-dir . init`.
     Init,
     /// Estate overview: trees, task counts, ready tasks, sessions, phase.
     Status,
@@ -325,8 +327,9 @@ pub enum TreeCmd {
         /// Human-readable description.
         #[arg(long, default_value = "")]
         description: String,
-        /// Tree status (e.g. "active" or "closed").
-        #[arg(long, default_value = "active")]
+        /// Tree status: `active` (the default) or `closed`. A closed
+        /// tree accepts no new specs or tasks until `tree reopen`.
+        #[arg(long, default_value = "active", value_parser = ["active", "closed"])]
         status: String,
     },
     /// List all trees in the estate. Hides closed trees by default.

@@ -232,13 +232,21 @@ fn collect_app_keys(app: &clap::Command) -> Vec<String> {
 
 const ESTATE_SECTION: &str = "### Estate
 ```
-synthesist init                                  # creates the claims/ directory
+synthesist init                                  # creates the claims/ directory; the only command that does
 synthesist status                                # trees, task counts, ready tasks, sessions
 synthesist check                                 # integrity errors, plus warnings for history the current rules would refuse
 synthesist conflicts                             # list diamond conflicts (same prior superseded by >1 live successor)
 synthesist version                               # version + update check
 synthesist skill                                 # this file
-```";
+```
+A command that needs an estate and finds none fails with `no synthesist
+estate found`; it creates nothing. That usually means you are in the
+wrong directory: go to the project, or name its estate with
+`--data-dir <dir>` or `SYNTHESIST_DIR`. Run `init` only for a project
+that has no estate yet; a second `claims/` splits the record in two.
+Below an existing estate `init` is refused and names the estate it
+found, which the commands you run there already use. Only when the human
+wants a separate, nested estate, run `synthesist --data-dir . init`.";
 
 const TREES_SECTION: &str = r#"### Trees
 ```
@@ -673,19 +681,28 @@ repo root).
 **Parents and names.** A tree must exist and be open before a spec
 is added under it, and a spec must exist before tasks, discoveries
 or outcomes are added to it. A tree name or spec id is added once;
-adding it again is refused. Closing a tree is permanent.
+adding it again is refused. A closed tree keeps its name and its
+history, and accepts nothing new until `synthesist tree reopen <name>`.
 
 ## Command Reference
 
 ### Estate
 ```
-synthesist init                                  # creates the claims/ directory
+synthesist init                                  # creates the claims/ directory; the only command that does
 synthesist status                                # trees, task counts, ready tasks, sessions
 synthesist check                                 # integrity errors, plus warnings for history the current rules would refuse
 synthesist conflicts                             # list diamond conflicts (same prior superseded by >1 live successor)
 synthesist version                               # version + update check
 synthesist skill                                 # this file
 ```
+A command that needs an estate and finds none fails with `no synthesist
+estate found`; it creates nothing. That usually means you are in the
+wrong directory: go to the project, or name its estate with
+`--data-dir <dir>` or `SYNTHESIST_DIR`. Run `init` only for a project
+that has no estate yet; a second `claims/` splits the record in two.
+Below an existing estate `init` is refused and names the estate it
+found, which the commands you run there already use. Only when the human
+wants a separate, nested estate, run `synthesist --data-dir . init`.
 
 ### Trees
 ```

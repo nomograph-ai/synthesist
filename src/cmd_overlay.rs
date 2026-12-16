@@ -11,9 +11,9 @@
 //! `claims/` directory, rebuilding it from the per-asserter logs when
 //! the cache is absent or stale.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use nomograph_claim::gamma::Gamma;
 use nomograph_synthesist::telemetry::{Surface, TelemetryWriter};
 use serde_json::{Value, json};
@@ -23,10 +23,10 @@ use crate::overlay::{self, OverlayResult};
 use crate::store::{gamma_view_path, json_out};
 
 /// Dispatch an `OverlayCmd`.
-pub fn run(cmd: &OverlayCmd, data_dir: Option<&Path>) -> Result<()> {
+pub fn run(cmd: &OverlayCmd) -> Result<()> {
     match cmd {
         OverlayCmd::List => cmd_overlay_list(),
-        OverlayCmd::Run { name } => cmd_overlay_run(name, data_dir),
+        OverlayCmd::Run { name } => cmd_overlay_run(name),
     }
 }
 
@@ -48,7 +48,7 @@ fn cmd_overlay_list() -> Result<()> {
 // `overlay run <name>`
 // ---------------------------------------------------------------------------
 
-fn cmd_overlay_run(name: &str, data_dir: Option<&Path>) -> Result<()> {
+fn cmd_overlay_run(name: &str) -> Result<()> {
     let overlay = overlay::find(name).ok_or_else(|| {
         anyhow::anyhow!(
             "unknown overlay {:?}; run `synthesist overlay list` to see available overlays",
@@ -56,7 +56,7 @@ fn cmd_overlay_run(name: &str, data_dir: Option<&Path>) -> Result<()> {
         )
     })?;
 
-    let claims_dir = find_claims_dir(data_dir)?;
+    let claims_dir = crate::store::find_claims_dir()?;
     let view = open_view_from_claims_dir(&claims_dir)?;
 
     // Sentinel query string used as the representative query for telemetry.
@@ -121,38 +121,6 @@ fn serialize_result(r: &OverlayResult) -> Value {
 fn open_view_from_claims_dir(claims_dir: &Path) -> Result<Gamma> {
     let view_dir = gamma_view_path(claims_dir);
     Gamma::open(&view_dir, claims_dir).context("open gamma index")
-}
-
-/// Find the `claims/` directory from `data_dir` or by walking up from cwd.
-fn find_claims_dir(data_dir: Option<&Path>) -> Result<PathBuf> {
-    if let Some(base) = data_dir {
-        let candidate = base.join("claims");
-        if candidate.exists() {
-            return Ok(candidate);
-        }
-        bail!(
-            "no claims/ directory found at {} (from --data-dir). \
-             Run `synthesist init` in the project root to create it.",
-            base.display()
-        );
-    }
-
-    let start = std::env::current_dir().context("get current directory")?;
-    let mut cur = start.as_path();
-    loop {
-        let candidate = cur.join("claims");
-        if candidate.is_dir() {
-            return Ok(candidate);
-        }
-        match cur.parent() {
-            Some(p) => cur = p,
-            None => bail!(
-                "no claims/ directory found walking up from {}. \
-                 Run `synthesist init` in the project root to create it.",
-                start.display()
-            ),
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
