@@ -395,8 +395,6 @@ synthesist graph --spec upstream/auth --ready      # ready tasks; neighbours kep
 synthesist graph --search oauth --search-mode filter
 synthesist graph --include discoveries,closed-trees --detail
 synthesist graph --format html -o graph.html --open  # offline page: Overview + Layered DAG
-synthesist graph --tree upstream --format dot      # Graphviz (dot -Tsvg)
-synthesist graph --spec upstream/auth --format mermaid  # max 100 task nodes
 ```
 Rollups always cover each spec's full task set, even when filtered.
 `--search-mode filter` only narrows what the other filters kept.
@@ -849,8 +847,6 @@ synthesist graph --spec upstream/auth --ready      # ready tasks; neighbours kep
 synthesist graph --search oauth --search-mode filter
 synthesist graph --include discoveries,closed-trees --detail
 synthesist graph --format html -o graph.html --open  # offline page: Overview + Layered DAG
-synthesist graph --tree upstream --format dot      # Graphviz (dot -Tsvg)
-synthesist graph --spec upstream/auth --format mermaid  # max 100 task nodes
 ```
 Rollups always cover each spec's full task set, even when filtered.
 `--search-mode filter` only narrows what the other filters kept.

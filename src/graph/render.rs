@@ -7,26 +7,22 @@
 use anyhow::{Context, Result};
 
 use super::model::Document;
-use super::{render_dot, render_html, render_mermaid};
+use super::render_html;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     Json,
     Html,
-    Dot,
-    Mermaid,
 }
 
 impl Format {
     /// Every accepted `--format` value, for CLI validation and help.
-    pub const NAMES: &'static [&'static str] = &["json", "html", "dot", "mermaid"];
+    pub const NAMES: &'static [&'static str] = &["json", "html"];
 
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "json" => Some(Format::Json),
             "html" => Some(Format::Html),
-            "dot" => Some(Format::Dot),
-            "mermaid" => Some(Format::Mermaid),
             _ => None,
         }
     }
@@ -37,8 +33,6 @@ pub fn render(doc: &Document, format: Format) -> Result<String> {
     match format {
         Format::Json => serde_json::to_string(doc).context("serialize graph document"),
         Format::Html => render_html::render(doc),
-        Format::Dot => Ok(render_dot::render(doc)),
-        Format::Mermaid => render_mermaid::render(doc),
     }
 }
 
@@ -99,22 +93,5 @@ pub(crate) mod fixtures {
             ..Options::default()
         };
         project_records(records, EstateInfo::default(), &opts, Value::Null)
-    }
-
-    /// One spec with `n` independent pending tasks.
-    pub fn wide(n: usize) -> Document {
-        let tasks = (1..=n)
-            .map(|i| task("s", &format!("t{i}"), "pending", &[]))
-            .collect();
-        let records = Records {
-            tasks,
-            ..Records::default()
-        };
-        project_records(
-            records,
-            EstateInfo::default(),
-            &Options::default(),
-            Value::Null,
-        )
     }
 }

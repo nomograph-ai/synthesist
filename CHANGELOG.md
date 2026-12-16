@@ -248,9 +248,7 @@ use the parent's estate, so the script does not need it.
   and a left-to-right Layered DAG; search with highlight and
   hide-non-matches (findings counted separately), task- and
   spec-status filters, a detail panel, dark mode, and status shown by
-  glyph and border style as well as colour. `--format dot` emits a
-  Graphviz `digraph` (cluster per tree and spec) and `--format mermaid`
-  a `flowchart LR`, refusing selections over 100 task nodes. Page
+  glyph and border style as well as colour. Page
   assets live in `assets/graph/` and are embedded at build time.
 
   Filters AND: `--search-mode filter` only narrows what the other

@@ -4512,67 +4512,18 @@ mod graph {
         assert!(html.contains("id=\"task:p/s/t10\""), "noscript outline");
     }
 
+    /// The page is the only rendering: other formats are refused, and the
+    /// error names the accepted ones.
     #[test]
-    fn format_dot_and_mermaid() {
+    fn unknown_formats_are_refused() {
         let tmp = tempfile::tempdir().unwrap();
         standard(tmp.path());
-        let dot = graph_out(tmp.path(), &["--format", "dot"]);
-        assert!(dot.starts_with("digraph \"synthesist\" {") && dot.trim_end().ends_with('}'));
-        assert!(dot.contains(r#""task:p/s/t1" -> "task:p/s/t2""#));
-        assert_eq!(dot.matches('{').count(), dot.matches('}').count());
-        let filtered = graph_out(tmp.path(), &["--format", "dot", "--spec", "p/old"]);
-        assert!(
-            !filtered.contains("task:p/s/t1"),
-            "dot emits only the selection"
-        );
-
-        let mm = graph_out(tmp.path(), &["--format", "mermaid"]);
-        assert!(mm.starts_with("flowchart LR"));
-        assert!(mm.contains(" --> "));
-        assert!(mm.contains("classDef done"));
-    }
-
-    #[test]
-    fn format_mermaid_refuses_large_selections() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut docs = vec![tree("a1", "p")];
-        for i in 0..101 {
-            docs.push(task(
-                &format!("c{i}"),
-                "p",
-                "s",
-                &format!("t{i}"),
-                "pending",
-                &[],
-            ));
+        for format in ["svg", "dot", "mermaid"] {
+            graph_cmd(tmp.path(), &["--format", format])
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("[possible values: json, html]"));
         }
-        write_log(tmp.path(), "user-local-test", &docs);
-        graph_cmd(tmp.path(), &["--format", "mermaid"])
-            .assert()
-            .failure()
-            .stderr(predicate::str::contains("limited to 100 task nodes"))
-            .stderr(predicate::str::contains("--spec"));
-        // Narrowed below the limit it renders.
-        graph_cmd(
-            tmp.path(),
-            &[
-                "--format",
-                "mermaid",
-                "--search",
-                "do t1",
-                "--search-mode",
-                "filter",
-            ],
-        )
-        .assert()
-        .success();
-        graph_cmd(tmp.path(), &["--format", "svg"])
-            .assert()
-            .failure()
-            .stderr(
-                predicate::str::contains("json, html, dot, mermaid")
-                    .or(predicate::str::contains("possible values")),
-            );
     }
 
     #[test]
@@ -5232,14 +5183,24 @@ mod graph {
     fn graph_js_pure_helpers() {
         let script =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/graph_js/pure_helpers.test.js");
-        match std::process::Command::new("node").arg(&script).output() {
-            Ok(out) => assert!(
-                out.status.success(),
-                "{}\n{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            ),
-            Err(e) => eprintln!("skipping graph_js_pure_helpers: node not runnable ({e})"),
+        // A version-manager shim can be on PATH and still refuse to run.
+        let runs = std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if !runs {
+            eprintln!("skipping graph_js_pure_helpers: node does not run here");
+            return;
         }
+        let out = std::process::Command::new("node")
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }

@@ -12,7 +12,7 @@
 //! 3. `search::search` -- optional `--search` matches.
 //! 4. `filter::select` -- flags -> selected node ids.
 //! 5. `project::project` -- selection -> nodes/edges incl. ghosts.
-//! 6. `render::render` -- document -> json / html / dot / mermaid
+//! 6. `render::render` -- document -> json / html
 //!    (`render_*.rs`, one pure function per format).
 
 pub mod build;
@@ -23,9 +23,7 @@ pub mod load;
 pub mod model;
 pub mod project;
 pub mod render;
-pub mod render_dot;
 pub mod render_html;
-pub mod render_mermaid;
 pub mod search;
 
 use std::collections::BTreeMap;
