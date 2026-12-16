@@ -75,9 +75,9 @@ pub enum Command {
     Conflicts,
     /// Project the whole estate as one JSON graph document
     /// (`synthesist.graph/1`) for visual renderers and agents, or render
-    /// it with --format html | dot | mermaid. Read-only: reads the logs
-    /// directly, never the gamma index, and writes nothing. Needs no
-    /// session and works in any phase.
+    /// it with --format html. Read-only: reads the logs directly, never
+    /// the gamma index, and writes nothing. Needs no session and works in
+    /// any phase.
     Graph(GraphArgs),
 
     /// Manage trees (top-level project domains).
@@ -249,10 +249,9 @@ pub struct GraphArgs {
     /// Drop ghost nodes and their edges.
     #[arg(long)]
     pub no_ghosts: bool,
-    /// Output format, to stdout: json (the document), html (one
-    /// self-contained offline page; implies --detail), dot (Graphviz),
-    /// mermaid (refuses more than 100 task nodes).
-    #[arg(long, default_value = "json", value_parser = ["json", "html", "dot", "mermaid"])]
+    /// Output format, to stdout: json (the document) or html (one
+    /// self-contained offline page; implies --detail).
+    #[arg(long, default_value = "json", value_parser = ["json", "html"])]
     pub format: String,
     /// Write the rendering to FILE instead of stdout; stdout then gets
     /// a one-line JSON receipt (path, format, bytes).

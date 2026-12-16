@@ -267,7 +267,7 @@ diamond conflicts surface via `synthesist conflicts`.
 | Sessions | `session start`, `session close` (`--start-id`), `session list`, `session status` |
 | Phase | `phase show` (alias `phase get`), `phase set` |
 | Overlays | `overlay list`, `overlay run <name>` |
-| Graph | `graph` (`--tree`, `--spec`, `--task-status`, `--spec-status`, `--ready`, `--gated`, `--search`, `--search-mode`, `--include`, `--detail`, `--no-ghosts`, `--format json\|html\|dot\|mermaid`, `--output`, `--open`) |
+| Graph | `graph` (`--tree`, `--spec`, `--task-status`, `--spec-status`, `--ready`, `--gated`, `--search`, `--search-mode`, `--include`, `--detail`, `--no-ghosts`, `--format json\|html`, `--output`, `--open`) |
 | Jig | `jig run`, `jig list-scenarios`, `jig list-manifests`, `jig report` |
 | Data | `export`, `import`, `migrate list`, `migrate status`, `migrate run`, `migrate v2-to-v3` |
 
@@ -283,10 +283,8 @@ directly, never opens the gamma index, and writes nothing.
 (no network requests; Overview of spec cards with status roll-ups, and
 a left-to-right Layered DAG, with search, filters and a detail panel):
 `synthesist graph --format html -o graph.html --open` (`-o` writes a
-file instead of stdout; `--open` hands it to the default browser). `--format dot` emits
-Graphviz and `--format mermaid` a Mermaid flowchart (at most 100 task
-nodes; narrow with `--spec` / `--tree`). There is no
-ad-hoc query subcommand: `synthesist sql` and
+file instead of stdout; `--open` hands it to the default browser).
+There is no ad-hoc query subcommand: `synthesist sql` and
 `synthesist query --sparql` are retired along with the SQLite and
 Oxigraph runtimes.
 
