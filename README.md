@@ -9,12 +9,13 @@
 Specification graph manager for AI-augmented collaborative development.
 Claim-based storage over per-asserter, append-only JSON-LD logs.
 
-> **v3.0.1.** Security and dependency maintenance on the v3 GA line
-> (see [`CHANGELOG.md`](CHANGELOG.md)); upgrade from 3.0.0 is a drop-in
-> binary swap. v3 drops the v2 `.amc` substrate entirely and runs on
-> per-asserter JSON-LD logs plus a disposable redb gamma index. Both
-> the CLI surface and the on-disk format are frozen for the v3 line.
-> If you are on v2, read
+> **v3.1.0.** The CLI now enforces the task lifecycle, claim
+> preconditions, acceptance criteria and phase rules that its skill
+> file describes. 3.0 accepted most of these writes silently, so agents
+> and scripts that relied on that will see new errors; see "Upgrading"
+> in [`CHANGELOG.md`](CHANGELOG.md). The on-disk format is unchanged
+> and nothing has to be migrated. v3 runs on per-asserter JSON-LD logs
+> plus a disposable redb gamma index. If you are on v2, read
 > [`MIGRATION-v2-to-v3.md`](MIGRATION-v2-to-v3.md) before upgrading.
 
 ## What it is
@@ -66,7 +67,7 @@ in the substrate.
 
 ```toml
 [tools."http:synthesist"]
-version = "3.0.1"
+version = "3.1.0"
 
 [tools."http:synthesist".platforms]
 macos-arm64 = { url = "https://gitlab.com/api/v4/projects/80084971/packages/generic/synthesist/v{{version}}/synthesist-darwin-arm64", bin = "synthesist" }
@@ -258,9 +259,9 @@ diamond conflicts surface via `synthesist conflicts`.
 | Area | Commands |
 |------|----------|
 | Estate | `init`, `status`, `check`, `conflicts`, `version`, `skill` |
-| Trees | `tree add`, `tree list` (`--include-closed`), `tree show`, `tree close` (`--start-id`) |
+| Trees | `tree add`, `tree list` (`--include-closed`), `tree show`, `tree close` (`--start-id`), `tree reopen` |
 | Specs | `spec add`, `spec show`, `spec update` (`--agree-snapshot`), `spec list` (positional or `--tree`) |
-| Tasks | `task add`, `task list`, `task show`, `task update`, `task claim`, `task done`, `task reset`, `task block`, `task wait`, `task cancel`, `task ready`, `task acceptance` |
+| Tasks | `task add`, `task list`, `task show`, `task update`, `task claim`, `task done`, `task reset`, `task block`, `task wait`, `task cancel`, `task ready`, `task acceptance` (`--clear`), `task separate` |
 | Discoveries | `discovery add`, `discovery list` |
 | Outcomes | `outcome add`, `outcome list` |
 | Campaigns | `campaign add`, `campaign list` |
