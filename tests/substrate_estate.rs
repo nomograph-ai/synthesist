@@ -141,7 +141,8 @@ fn generated_lines_match_cli_write_shape() {
             vec!["task", "done", "tr/sp", "t1"],
             "task",
             json!({"tree": "tr", "spec": "sp", "id": "t1", "summary": "first task", "status": "done",
-                   "depends_on": [], "files": ["src/a.rs", "docs/b.md"], "description": "long text"}),
+                   "depends_on": [], "files": ["src/a.rs", "docs/b.md"], "description": "long text",
+                   "owner": s}),
             "task",
         ),
         (

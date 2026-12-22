@@ -738,9 +738,7 @@ pub fn generate(data_dir: &Path, p: &EstateParams) -> Manifest {
             props["status"] = json!("in_progress");
             props["owner"] = json!(sid);
             h.claim = w.emit(&sid, "task", &props, Some(&h.claim));
-            if let Some(m) = props.as_object_mut() {
-                m.remove("owner");
-            }
+            // The owner stays on the task: `task done` keeps it.
             h.props = props;
             if finish {
                 let mut props = h.props.clone();
