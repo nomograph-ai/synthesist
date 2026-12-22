@@ -1,6 +1,6 @@
 BINARY := synthesist
 
-.PHONY: help build install clean test lint check agent-skills-symlink check-symlinks dev skill shacl shacl-check
+.PHONY: help build install clean test lint substrate-bench check agent-skills-symlink check-symlinks dev skill shacl shacl-check
 
 # Create the .agent/skills compat symlink fresh on every build.
 # Pointing .agent/skills at .claude/skills (relative) lets agent
@@ -35,6 +35,9 @@ clean: ## Remove all build artifacts (cargo target/ + dist/ + binary)
 
 test: build ## Run all tests
 	cargo test
+
+substrate-bench: ## Run the substrate harness (all estates, N=1,3,5,7) and print a baseline report
+	bash scripts/substrate-bench.sh
 
 lint: ## Run clippy (matches CI exactly)
 	cargo clippy --release --all-targets -- -D warnings
