@@ -10,9 +10,11 @@
 //! reads and writes through the CLI.
 //!
 //! Expected: every command succeeds while a reader is open; writes
-//! rebuild the index (by rename, without the holder's lock) and are
-//! visible to the next command; the holder keeps reading its own
-//! consistent snapshot (the old file) the whole time.
+//! are indexed (an update in place or on a copy, or a rebuild by
+//! rename; none needs the holder's lock) and are visible to the next
+//! command; the holder keeps reading its own consistent snapshot (the
+//! read transaction its `Gamma` pinned, or the old file) the whole
+//! time.
 //!
 //! Run: `cargo test --release --test substrate_long_reader -- --nocapture`
 
@@ -147,10 +149,9 @@ fn commands_succeed_while_a_reader_holds_the_index() {
 }
 
 /// A long-lived reader, a writer and several readers at once. The
-/// writer's writes force rebuilds (published by rename past the
-/// holder's open handle); every reader and writer succeeds; each write
-/// is visible to the writer's next read; the holder's snapshot stays
-/// readable and unchanged.
+/// writer's writes are indexed past the holder's open handle; every
+/// reader and writer succeeds; each write is visible to the writer's
+/// next read; the holder's snapshot stays readable and unchanged.
 #[test]
 fn long_reader_with_concurrent_writer_and_readers() {
     let e = Estate::from_env();
@@ -225,8 +226,8 @@ fn long_reader_with_concurrent_writer_and_readers() {
     assert_eq!(v["failed"], json!(0), "commands failed: {}", v["errors"]);
     assert_eq!(missed, 0, "the writer's next read missed its own write");
     assert!(
-        v["rebuilds"].as_u64().unwrap() >= 1,
-        "writes never rebuilt the index"
+        v["rebuilds"].as_u64().unwrap() + v["updates"].as_u64().unwrap() >= 1,
+        "writes were never indexed"
     );
     assert_eq!(
         total_claims(&after),

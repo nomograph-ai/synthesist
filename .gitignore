@@ -35,7 +35,7 @@ dist/
 /claims/_index.gamma
 /claims/_index.gamma.lock
 /claims/_index.gamma.tmp-*
-# The same, as written by binaries before the shared index (v3.0.1 and
+# The same, as written by binaries before the shared index (v3.1.0 and
 # earlier); safe to delete once no such binary runs here:
 /claims/_view.gamma
 /claims/_view.gamma.tmp-*
