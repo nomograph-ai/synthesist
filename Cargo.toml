@@ -101,4 +101,4 @@ oxttl = "=0.2.6"
 # rebuild lock from the test process. Already in Cargo.lock (the claim
 # crate's append lock uses it).
 [target.'cfg(unix)'.dev-dependencies]
-libc = "0.2"
+libc = "=0.2.192"
