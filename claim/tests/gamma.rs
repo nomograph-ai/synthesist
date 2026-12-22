@@ -680,14 +680,14 @@ fn sync_is_skipped_when_heads_unchanged_and_runs_when_changed() {
     let again = g.sync(&f.claims_dir).unwrap();
     assert!(again.is_none(), "unchanged heads -> rebuild skipped");
 
-    // Append a claim -> heads move -> sync rebuilds.
+    // Append a claim -> heads move -> sync indexes just the new line.
     f.write(
         "user:local:agd",
         &claim("t2", TASK, "2026-05-29T00:00:01.000Z", json!({})),
     );
     let third = g.sync(&f.claims_dir).unwrap();
-    assert!(third.is_some(), "changed heads -> rebuild runs");
-    assert_eq!(third.unwrap().claims_loaded, 2);
+    assert!(third.is_some(), "changed heads -> update runs");
+    assert_eq!(third.unwrap().claims_loaded, 1, "only the appended line");
     assert_eq!(g.count_by_type(TASK).unwrap(), 2);
 }
 

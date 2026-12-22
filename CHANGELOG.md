@@ -33,24 +33,58 @@ checkout. No CLI change and no change to the claim-log format.
   index in place, so the file only grew (large estate: 285 MB to
   911 MB over 10 write+read cycles). A rebuild now writes a fresh file
   and renames it over the index.
+- **A write no longer makes the next read rebuild the whole index.**
+  When the logs were only appended to or added (a local write, a
+  fast-forward pull), the next read indexes just the new lines; the
+  result is the index a full rebuild would produce (checked by a
+  seeded differential test). Large estate (38k claims, 285 MB index):
+  first read after a one-claim write 2.5 s -> 0.5 s (a warm read is
+  0.44 s); small estate 35 ms -> 21 ms (warm 8 ms). Seven agents at
+  once on the large estate: command p50 2.0 s -> 0.14 s, p95 6.3 s ->
+  0.6 s, storm wall time 50 s -> 5.5 s, no rebuilds.
+  A removed or rewritten log (rebase, checkout, hand edit) still
+  rebuilds. Small indexes (up to 24 MiB, env
+  `NOMOGRAPH_INDEX_COPY_MAX`) are updated on a copy renamed over the
+  index; larger ones in place, in one redb transaction that readers in
+  other processes share.
+
+### Documentation
+- **Performance and size claims corrected.** The 3.0.0 "Performance"
+  note below ("flat 20-40 ms", "~60 ms" rebuild, "corpus-decoupled")
+  described a 1.5K-claim corpus and does not hold at scale. Measured on
+  a large synthetic estate (2,300 logs, 38,453 claims, 50 MB of logs;
+  Linux, btrfs, NVMe, release build): index 285 MB and stable, cold
+  build about 1.8 s, warm `status` about 0.45 s, first read after a
+  one-claim write about 0.46 s. The "348x" v2-to-v3 size ratio in the
+  migration guide (and 378x / ~700x in proposal 002) covers git-tracked
+  bytes only; the shipped format measured 223x on the reference corpus,
+  and the local index is roughly 5 to 6 times the size of the logs.
+  README, migration guide, source comments and skill text were updated.
+- Platforms: developed and tested on Linux only; macOS is untested.
+  Run one synthesist version per checkout (older binaries append
+  without the lock).
 
 ### Changed
 - The index file is now `claims/_index.gamma` (plus `.lock` and
-  `.tmp-*` rebuild files, all gitignored). Binaries up to 3.0.1 keep
+  `.tmp-*` rebuild files, all gitignored). Binaries up to 3.1.0 keep
   using `claims/_view.gamma` with exclusive opens and in-place
   rebuilds; the new protocol uses its own file so old and new binaries
   in one checkout never touch the same index. Delete `_view.gamma`
   once no older binary runs in the checkout.
 - `NOMOGRAPH_INDEX_TRACE=1` prints one stderr line per index rebuild,
-  reuse and record refresh.
+  update, reuse and record refresh.
 
 ### Library (`nomograph-claim`)
 - `Gamma::open` returns a shared read-only handle; on-disk `sync` goes
   through the same shared protocol. `Gamma::log_changes` /
   `heads::changes` expose the per-log change set (added, removed,
   rewritten, appended-from-offset) for incremental indexing.
-- `gamma::INDEX_FORMAT` (`gamma-shared-1`) is recorded in every index;
+- `gamma::INDEX_FORMAT` (`gamma-shared-2`) is recorded in every index;
   an index without it is rebuilt, never served.
+- `Gamma::sync` updates instead of rebuilding when logs were only
+  appended to or added (`claims_loaded` then counts the new lines). An
+  on-disk `Gamma` pins one read snapshot for all its queries until the
+  next `sync`.
 
 ## [3.1.0] - 2026-12-22
 
@@ -554,7 +588,10 @@ estate. See `MIGRATION-v2-to-v3.md` for the step-by-step playbook
 
 ### Performance
 
-- **Warm reads are flat and corpus-decoupled.** Measured release
+- **Warm reads are flat and corpus-decoupled.** (Correction: this
+  holds only for the 1.5K-claim corpus measured; on a 38k-claim estate
+  a warm read takes about 0.45 s and a cold index build about 1.8 s.
+  See Unreleased, Documentation.) Measured release
   build, fresh process, 1.5K-claim corpus: `status`, `task ready`,
   `conflicts`, `check`, and `overlay` all return in a flat 20-40 ms,
   independent of corpus size. A cold rebuild of the gamma index is a

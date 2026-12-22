@@ -997,8 +997,11 @@ All state lives in `claims/` at the repo root.
 - `claims/_schema.json` -- git-tracked schema version record.
 - `claims/_index.gamma` -- gitignored, disposable redb gamma index file
   (with `_index.gamma.lock` and `_index.gamma.tmp-*`, also gitignored).
-  The query engine rebuilds it from the per-asserter logs whenever the
-  cache is absent or stale; it carries no source-of-truth state.
+  The query engine brings it current from the per-asserter logs whenever
+  the cache is absent or stale (appended lines are indexed incrementally,
+  a removed or rewritten log forces a full rebuild); it carries no
+  source-of-truth state. Concurrent commands open it read-only and share
+  it; updates are serialised by the lock file, appends by a per-log lock.
 
 The per-asserter logs are the source of truth. The gamma index is a
 rebuildable local cache. Never read or write these files directly;
