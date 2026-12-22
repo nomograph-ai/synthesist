@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [3.1.0] - 2026-12-22
 
 The CLI now enforces the task lifecycle, claim preconditions, acceptance
 criteria and phase rules that its skill file has always described. 3.0.0
