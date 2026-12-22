@@ -47,7 +47,7 @@ local cache rebuilt from the union.
 | `claims/_index.gamma.tmp-*` | no | rebuild or copy-update in progress (or crashed) |
 
 The index file name is the consumer's choice (synthesist passes
-`_index.gamma`; binaries up to synthesist 3.0.1 used `_view.gamma`
+`_index.gamma`; binaries up to synthesist 3.1.0 used `_view.gamma`
 with exclusive opens, and the new name keeps them apart). The lock and
 temp names derive from it.
 

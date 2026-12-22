@@ -241,7 +241,7 @@ description of what broke.
 
 ## Upgrading from an earlier v3
 
-Releases after 3.0.1 keep the index in `claims/_index.gamma`. The old
+Releases after 3.1.0 keep the index in `claims/_index.gamma`. The old
 `claims/_view.gamma` is no longer used and can be deleted. All agents
 sharing one checkout should run the same synthesist version: older
 binaries append without the per-log lock. Developed and tested on Linux

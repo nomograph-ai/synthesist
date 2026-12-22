@@ -25,7 +25,7 @@ claims/
 
 The per-asserter logs and `config.toml` are git-tracked. `_index.gamma`
 is a local derived cache and is never committed. (The index name is
-synthesist's; binaries up to synthesist 3.0.1 used `_view.gamma`.)
+synthesist's; binaries up to synthesist 3.1.0 used `_view.gamma`.)
 
 ## Why per-asserter logs sync cleanly
 

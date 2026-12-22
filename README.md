@@ -162,7 +162,7 @@ index while the others wait for it and reuse it, and a command never
 answers from an index older than the logs it could see when it
 started. A wait that makes no progress for 30 s fails with an error
 naming what is held (`NOMOGRAPH_INDEX_WAIT_MS` changes the limit).
-Binaries up to 3.0.1 used `_view.gamma`; it is safe to delete once
+Binaries up to 3.1.0 used `_view.gamma`; it is safe to delete once
 they no longer run in the checkout.
 
 ### Upgrading

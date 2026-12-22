@@ -66,7 +66,7 @@ checkout. No CLI change and no change to the claim-log format.
 
 ### Changed
 - The index file is now `claims/_index.gamma` (plus `.lock` and
-  `.tmp-*` rebuild files, all gitignored). Binaries up to 3.0.1 keep
+  `.tmp-*` rebuild files, all gitignored). Binaries up to 3.1.0 keep
   using `claims/_view.gamma` with exclusive opens and in-place
   rebuilds; the new protocol uses its own file so old and new binaries
   in one checkout never touch the same index. Delete `_view.gamma`

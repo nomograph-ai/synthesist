@@ -35,7 +35,7 @@ State lives in `claims/` at the repo root (created by `synthesist init`).
   it. Waits fail after 30 s without progress
   (`NOMOGRAPH_INDEX_WAIT_MS`); `NOMOGRAPH_INDEX_TRACE=1` logs rebuilds
   and updates to stderr. `_view.gamma` is
-  the pre-shared-index file used by binaries up to 3.0.1.
+  the pre-shared-index file used by binaries up to 3.1.0.
 
 Never read or write these files directly. All access goes through
 `synthesist` subcommands, which call into the
