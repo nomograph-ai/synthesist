@@ -17,6 +17,7 @@ mod ts;
 pub mod asserter;
 pub mod gamma;
 mod gamma_file;
+mod gamma_shared;
 pub mod heads;
 pub mod jsonld;
 pub mod log;
