@@ -9,6 +9,7 @@
 
 pub mod claim;
 pub mod error;
+mod filelock;
 pub mod store;
 mod ts;
 
