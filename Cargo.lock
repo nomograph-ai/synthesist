@@ -631,6 +631,7 @@ dependencies = [
  "anyhow",
  "automerge",
  "blake3",
+ "libc",
  "proptest",
  "redb",
  "serde",
