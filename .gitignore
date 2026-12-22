@@ -31,6 +31,8 @@ dist/
 #
 # Disposable redb gamma index, rebuilt from the logs on demand:
 /claims/_view.gamma
+# In-progress (or crashed) index rebuilds, renamed over _view.gamma:
+/claims/_view.gamma.tmp-*
 /claims/_view/
 # Local projections: overlay query telemetry and jig run results.
 /claims/_telemetry/
